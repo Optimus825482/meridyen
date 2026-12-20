@@ -1,0 +1,6 @@
+{
+  "name": "Meridyen Proje Stüdyosu",
+  "description": "İki yazılım geliştirici için fikirden tamamlamaya proje yönetimi, alternatif planlar, kişisel not panelleri, zaman çizelgesi, diyagram kanvası ve katmanlı hafızalı yapay zeka asistanı.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
