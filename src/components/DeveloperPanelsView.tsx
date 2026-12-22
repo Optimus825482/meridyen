@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CheckCircle2, Circle, Plus } from 'lucide-react';
+import { CheckCircle2, Circle, Lock, Plus } from 'lucide-react';
 import {
   AVATAR_DEV1,
   AVATAR_DEV2,
@@ -18,6 +18,7 @@ interface DeveloperPanelsViewProps {
   notes: NoteRecord[];
   reminders: ReminderRecord[];
   settings: WorkspaceSettings;
+  currentDevSlot: DevKey;
   onAddPersonalNote: (authorDev: DevKey, title: string, content: string) => void;
   onToggleReminder: (reminderId: number) => void;
   onOpenProject: (projectId: number) => void;
@@ -28,6 +29,7 @@ export const DeveloperPanelsView: React.FC<DeveloperPanelsViewProps> = ({
   notes,
   reminders,
   settings,
+  currentDevSlot,
   onAddPersonalNote,
   onToggleReminder,
   onOpenProject,
@@ -38,18 +40,25 @@ export const DeveloperPanelsView: React.FC<DeveloperPanelsViewProps> = ({
   });
 
   const renderPanel = (devKey: DevKey, name: string, role: string, avatar: string, indexLabel: string) => {
+    const isOwn = devKey === currentDevSlot;
     const assignedStages = projects.flatMap((p) =>
       p.stages
         .filter((s) => (s.assignee === devKey || s.assignee === 'both') && s.status !== 'done')
         .map((s) => ({ project: p, stage: s }))
     );
-    const personalNotes = notes.filter((n) => n.authorDev === devKey && n.scope === 'personal');
-    const devReminders = reminders.filter((r) => (r.assignee === devKey || r.assignee === 'both') && !r.completed);
+    const personalNotes = isOwn
+      ? notes.filter((n) => n.authorDev === devKey && n.scope === 'personal')
+      : [];
+    const devReminders = reminders.filter((r) => {
+      if (r.completed) return false;
+      if (r.visibility === 'personal' && !isOwn) return false;
+      return r.assignee === devKey || r.assignee === 'both';
+    });
     const draft = drafts[devKey];
 
     const submitNote = (e: React.FormEvent) => {
       e.preventDefault();
-      if (!draft.title.trim()) return;
+      if (!isOwn || !draft.title.trim()) return;
       onAddPersonalNote(devKey, draft.title.trim(), draft.content.trim());
       setDrafts((prev) => ({ ...prev, [devKey]: { title: '', content: '' } }));
     };
@@ -61,7 +70,7 @@ export const DeveloperPanelsView: React.FC<DeveloperPanelsViewProps> = ({
           <div className="min-w-0 flex-1">
             <div className="pro-eyebrow mb-1">
               <span className="pro-eyebrow-num">{indexLabel} /</span>
-              <span>KİŞİSEL MASA</span>
+              <span>{isOwn ? 'BENİM MASAM' : 'ORTAK ÖZET'}</span>
             </div>
             <h2 className="font-head font-bold text-[20px] text-[var(--ink)]">{name} Paneli</h2>
             <p className="text-[13px] text-[var(--muted)]">
@@ -130,54 +139,65 @@ export const DeveloperPanelsView: React.FC<DeveloperPanelsViewProps> = ({
 
           <div>
             <h3 className="pro-label mb-3">Kişisel Not Defteri</h3>
-            <div className="space-y-3 mb-4">
-              {personalNotes.length === 0 ? (
-                <p className="text-[13px] text-[var(--muted)]">Henüz kişisel not eklenmedi.</p>
-              ) : (
-                <ul className="pro-bullets space-y-3">
-                  {personalNotes.map((n) => (
-                    <li key={n.id} className="border-b border-[var(--line)] pb-3 last:border-b-0">
-                      <div className="flex items-center justify-between gap-2">
-                        <h4 className="font-head font-bold text-[14.5px] text-[var(--ink)]">{n.title}</h4>
-                        <span className="text-xs text-[var(--muted)] tabular-nums shrink-0">
-                          {formatTurkishShortDate(n.updatedAt)}
-                        </span>
-                      </div>
-                      <p className="mt-1 text-[13px] text-[var(--ink-2)] whitespace-pre-line leading-relaxed">
-                        {n.content}
-                      </p>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
+            {isOwn ? (
+              <>
+                <div className="space-y-3 mb-4">
+                  {personalNotes.length === 0 ? (
+                    <p className="text-[13px] text-[var(--muted)]">Henüz kişisel not eklenmedi.</p>
+                  ) : (
+                    <ul className="pro-bullets space-y-3">
+                      {personalNotes.map((n) => (
+                        <li key={n.id} className="border-b border-[var(--line)] pb-3 last:border-b-0">
+                          <div className="flex items-center justify-between gap-2">
+                            <h4 className="font-head font-bold text-[14.5px] text-[var(--ink)]">{n.title}</h4>
+                            <span className="text-xs text-[var(--muted)] tabular-nums shrink-0">
+                              {formatTurkishShortDate(n.updatedAt)}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-[13px] text-[var(--ink-2)] whitespace-pre-line leading-relaxed">
+                            {n.content}
+                          </p>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
 
-            <form onSubmit={submitNote} className="space-y-2.5 border-t border-[var(--line)] pt-4">
-              <label className="sr-only" htmlFor={`note-title-${devKey}`}>{name} için not başlığı</label>
-              <input
-                id={`note-title-${devKey}`}
-                value={draft.title}
-                onChange={(e) => setDrafts((prev) => ({ ...prev, [devKey]: { ...prev[devKey], title: e.target.value } }))}
-                placeholder={`${name} için hızlı not başlığı...`}
-                className="w-full rounded-[10px] border border-[var(--line)] bg-[var(--bg)] px-3 py-2 text-sm"
-              />
-              <label className="sr-only" htmlFor={`note-content-${devKey}`}>{name} için not içeriği</label>
-              <textarea
-                id={`note-content-${devKey}`}
-                rows={2}
-                value={draft.content}
-                onChange={(e) => setDrafts((prev) => ({ ...prev, [devKey]: { ...prev[devKey], content: e.target.value } }))}
-                placeholder="Aklınıza gelen fikir, risk veya kontrol maddesi..."
-                className="w-full rounded-[10px] border border-[var(--line)] bg-[var(--bg)] px-3 py-2 text-sm"
-              />
-              <button
-                type="submit"
-                className="pro-btn pro-btn-primary h-9 text-[13px]"
-              >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Not Ekle</span>
-              </button>
-            </form>
+                <form onSubmit={submitNote} className="space-y-2.5 border-t border-[var(--line)] pt-4">
+                  <label className="sr-only" htmlFor={`note-title-${devKey}`}>{name} için not başlığı</label>
+                  <input
+                    id={`note-title-${devKey}`}
+                    value={draft.title}
+                    onChange={(e) => setDrafts((prev) => ({ ...prev, [devKey]: { ...prev[devKey], title: e.target.value } }))}
+                    placeholder={`${name} için hızlı gizli not başlığı...`}
+                    className="w-full rounded-[10px] border border-[var(--line)] bg-[var(--bg)] px-3 py-2 text-sm"
+                  />
+                  <label className="sr-only" htmlFor={`note-content-${devKey}`}>{name} için not içeriği</label>
+                  <textarea
+                    id={`note-content-${devKey}`}
+                    rows={2}
+                    value={draft.content}
+                    onChange={(e) => setDrafts((prev) => ({ ...prev, [devKey]: { ...prev[devKey], content: e.target.value } }))}
+                    placeholder="Yalnızca sana görünür fikir, risk veya kontrol maddesi..."
+                    className="w-full rounded-[10px] border border-[var(--line)] bg-[var(--bg)] px-3 py-2 text-sm"
+                  />
+                  <button
+                    type="submit"
+                    className="pro-btn pro-btn-primary h-9 text-[13px]"
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Gizli Not Ekle</span>
+                  </button>
+                </form>
+              </>
+            ) : (
+              <div className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/50 p-4 flex items-start gap-2.5 text-xs text-[var(--muted)]">
+                <Lock className="h-4 w-4 text-[var(--accent)] mt-0.5 shrink-0" aria-hidden="true" />
+                <span>
+                  {name} için kişisel not defteri ve 2. katman dijital asistan gizlidir. Yalnızca ortak proje aşamaları ve paylaşılan hatırlatıcılar görünür.
+                </span>
+              </div>
+            )}
           </div>
         </div>
       </section>
@@ -192,17 +212,17 @@ export const DeveloperPanelsView: React.FC<DeveloperPanelsViewProps> = ({
           <span>İKİLİ ÇALIŞMA ALANI</span>
         </div>
         <h1 className="font-head font-bold text-[30px] text-[var(--ink)] tracking-[-0.02em]">
-          Geliştirici Panelleri
+          Ekip Özeti
         </h1>
         <p className="mt-1.5 text-[15px] text-[var(--muted)] max-w-[64ch]">
-          Her iki geliştiricinin kendine ait kişisel not defteri, aktif aşamaları ve hatırlatıcıları yan yana.
+          Ortak proje aşamaları ve paylaşılan iş yükü yan yana; kişisel not defteri ve dijital asistan yalnızca hesap sahibine açıktır.
         </p>
       </div>
       <hr className="pro-divider" />
 
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 items-stretch">
-        {renderPanel('dev1', settings.dev1Name, settings.dev1Role, AVATAR_DEV1, 'A')}
-        {renderPanel('dev2', settings.dev2Name, settings.dev2Role, AVATAR_DEV2, 'B')}
+        {renderPanel('dev1', settings.dev1Name, settings.dev1Role, settings.dev1AvatarUrl || AVATAR_DEV1, 'A')}
+        {renderPanel('dev2', settings.dev2Name, settings.dev2Role, settings.dev2AvatarUrl || AVATAR_DEV2, 'B')}
       </div>
     </div>
   );

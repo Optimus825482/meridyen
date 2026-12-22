@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 
 interface AvatarImageProps {
   src: string;
@@ -14,6 +14,10 @@ export const AvatarImage: React.FC<AvatarImageProps> = ({
   sizeClass = 'h-9 w-9',
 }) => {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
 
   if (failed || !src) {
     return (
@@ -32,7 +36,7 @@ export const AvatarImage: React.FC<AvatarImageProps> = ({
       alt={alt}
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
-      className={`${sizeClass} shrink-0 rounded-full object-cover border border-slate-200 dark:border-slate-700`}
+      className={`${sizeClass} shrink-0 rounded-full object-cover object-top border border-slate-200 dark:border-slate-700`}
     />
   );
 };

@@ -33,6 +33,8 @@ import { computeDeskSummary, formatRelativeTurkishTime } from '../utils/deskHelp
 import { AvatarImage } from './AvatarImage';
 import { HandUnderline } from './HandUnderline';
 import { ConfirmDialog } from './ConfirmDialog';
+import { ProjectsPerformanceChart } from './ProjectsPerformanceChart';
+import { TaskRatesSummaryCard } from './TaskRatesSummaryCard';
 
 interface OverviewViewProps {
   projects: ProjectRecord[];
@@ -122,47 +124,42 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   };
 
   return (
-    <div className="space-y-12">
+    <div className="space-y-10">
       {/* Editorial Hero */}
-      <section className="pro-rise pt-2 pb-4 flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
-        <div className="max-w-[62ch]">
-          <div className="pro-eyebrow mb-4">
+      <section className="pro-rise pt-1 pb-2 flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
+        <div className="max-w-[60ch]">
+          <div className="pro-eyebrow mb-3">
             <span className="pro-eyebrow-num">00 /</span>
             <span>ORTAK STÜDYO</span>
           </div>
           <h1
-            className="font-head font-extrabold text-[var(--ink)] leading-[1.06] tracking-[-0.03em]"
-            style={{ fontSize: 'clamp(30px, 4.4vw, 48px)' }}
+            className="font-head font-extrabold text-[var(--ink)] leading-[1.08] tracking-[-0.03em]"
+            style={{ fontSize: 'clamp(28px, 4vw, 44px)' }}
           >
             Fikirden tamamlamaya <HandUnderline>ortak</HandUnderline> çalışma masası.
           </h1>
-          <p className="mt-4 text-[16.5px] leading-[1.6] text-[var(--ink-2)] max-w-[58ch]">
-            {settings.dev1Name} ve {settings.dev2Name} için sohbette doğan fikirleri masaya bırakın, günler sonra diyagrama ekleme yapın, sonra toparlayıp projeye dönüştürün.
+          <p className="mt-3 text-[15.5px] leading-[1.6] text-[var(--ink-2)] max-w-[56ch]">
+            {settings.dev1Name} ve {settings.dev2Name} için fikirleri masaya bırakın, diyagramla geliştirin ve projeye dönüştürün.
           </p>
         </div>
 
-        <div className="flex flex-col items-start lg:items-end gap-2.5 shrink-0">
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={onStartBlankDeskDiagram}
-              className="pro-btn"
-            >
-              <PenTool className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
-              <span>Masada Çiz</span>
-            </button>
-            <button
-              type="button"
-              onClick={onNewProject}
-              className="pro-btn pro-btn-primary"
-            >
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              <span>Yeni Fikir / Proje</span>
-            </button>
-          </div>
-          <span className="pro-hand-note pr-2 hidden sm:inline-flex" aria-hidden="true">
-            bırak, sonra toparla ↗
-          </span>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={onStartBlankDeskDiagram}
+            className="pro-btn"
+          >
+            <PenTool className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+            <span>Masada Çiz</span>
+          </button>
+          <button
+            type="button"
+            onClick={onNewProject}
+            className="pro-btn pro-btn-primary"
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            <span>Yeni Fikir / Proje</span>
+          </button>
         </div>
       </section>
 
@@ -612,11 +609,31 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
 
       <hr className="pro-divider" />
 
+      {/* Performance Chart */}
+      <section aria-labelledby="sec-performance" className="space-y-5 pro-in">
+        <div>
+          <div className="pro-eyebrow mb-2">
+            <span className="pro-eyebrow-num">03 /</span>
+            <span>PERFORMANS</span>
+          </div>
+          <h2 id="sec-performance" className="pro-section-h2 text-2xl sm:text-[28px] leading-tight">
+            Proje Tamamlanma &amp; Aşama Analizi
+          </h2>
+        </div>
+        <TaskRatesSummaryCard projects={projects} />
+        <ProjectsPerformanceChart
+          projects={projects}
+          onSelectProject={(projectId) => onOpenProject(projectId)}
+        />
+      </section>
+
+      <hr className="pro-divider" />
+
       {/* Panels & Reminders */}
       <section aria-labelledby="sec-team" className="space-y-5 pro-in">
         <div>
           <div className="pro-eyebrow mb-2">
-            <span className="pro-eyebrow-num">03 /</span>
+            <span className="pro-eyebrow-num">04 /</span>
             <span>EKİP &amp; NOTLAR</span>
           </div>
           <h2 id="sec-team" className="pro-section-h2 text-2xl sm:text-[28px] leading-tight">
@@ -630,18 +647,11 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               <h3 className="font-head font-bold text-[18px] text-[var(--ink)]">
                 İkili Çalışma Özeti
               </h3>
-              <button
-                type="button"
-                onClick={() => onNavigate('panels')}
-                className="text-[13.5px] font-semibold text-[var(--accent)] hover:underline whitespace-nowrap shrink-0"
-              >
-                Panellere git
-              </button>
             </div>
             <div className="divide-y divide-[var(--line)]">
               <div className="flex items-center justify-between gap-4 px-6 py-4">
                 <div className="flex items-center gap-3.5 min-w-0">
-                  <AvatarImage src={AVATAR_DEV1} alt={settings.dev1Name} fallbackText={settings.dev1Name} sizeClass="h-11 w-11" />
+                  <AvatarImage src={settings.dev1AvatarUrl || AVATAR_DEV1} alt={settings.dev1Name} fallbackText={settings.dev1Name} sizeClass="h-11 w-11" />
                   <div className="min-w-0">
                     <div className="font-head font-bold text-[16px] text-[var(--ink)]">{settings.dev1Name}</div>
                     <div className="text-[13px] text-[var(--muted)] truncate">{settings.dev1Role}</div>
@@ -653,7 +663,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               </div>
               <div className="flex items-center justify-between gap-4 px-6 py-4">
                 <div className="flex items-center gap-3.5 min-w-0">
-                  <AvatarImage src={AVATAR_DEV2} alt={settings.dev2Name} fallbackText={settings.dev2Name} sizeClass="h-11 w-11" />
+                  <AvatarImage src={settings.dev2AvatarUrl || AVATAR_DEV2} alt={settings.dev2Name} fallbackText={settings.dev2Name} sizeClass="h-11 w-11" />
                   <div className="min-w-0">
                     <div className="font-head font-bold text-[16px] text-[var(--ink)]">{settings.dev2Name}</div>
                     <div className="text-[13px] text-[var(--muted)] truncate">{settings.dev2Role}</div>

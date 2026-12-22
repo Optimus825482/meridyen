@@ -1,9 +1,8 @@
 import type { Request, Response, NextFunction } from 'express';
-import type { DecodedIdToken } from 'firebase-admin/auth';
-import { adminAuth } from '../lib/firebase-admin.ts';
+import { verifySessionToken, type SessionPayload } from '../lib/localAuth.ts';
 
 export interface AuthRequest extends Request {
-  user?: DecodedIdToken;
+  user?: SessionPayload;
 }
 
 export const requireAuth = async (
@@ -13,21 +12,22 @@ export const requireAuth = async (
 ): Promise<void> => {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Yetkilendirme gerekli: oturum belirteci eksik.' });
+    res.status(401).json({ error: 'Yetkilendirme gerekli: lütfen giriş yapın.' });
     return;
   }
 
   const token = authHeader.slice('Bearer '.length).trim();
   if (!token) {
-    res.status(401).json({ error: 'Yetkilendirme gerekli: boş belirteç.' });
+    res.status(401).json({ error: 'Yetkilendirme gerekli: boş oturum belirteci.' });
     return;
   }
 
-  try {
-    req.user = await adminAuth.verifyIdToken(token);
-    next();
-  } catch (error) {
-    console.error('Error verifying Firebase ID token:', error);
-    res.status(401).json({ error: 'Oturum doğrulanamadı. Lütfen yeniden giriş yapın.' });
+  const decoded = verifySessionToken(token);
+  if (!decoded) {
+    res.status(401).json({ error: 'Oturum süresi doldu veya geçersiz. Lütfen yeniden giriş yapın.' });
+    return;
   }
+
+  req.user = decoded;
+  next();
 };

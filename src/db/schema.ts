@@ -4,8 +4,11 @@ import { boolean, integer, pgTable, serial, text, timestamp } from 'drizzle-orm/
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
   uid: text('uid').notNull().unique(),
+  username: text('username').unique(),
   email: text('email').notNull(),
   displayName: text('display_name').default(''),
+  passwordHash: text('password_hash').default(''),
+  avatarDataUrl: text('avatar_data_url').default(''),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
@@ -17,6 +20,7 @@ export const workspaces = pgTable('workspaces', {
   createdById: integer('created_by_id')
     .references(() => users.id, { onDelete: 'cascade' })
     .notNull(),
+  demoDataCleared: boolean('demo_data_cleared').notNull().default(false),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -40,9 +44,9 @@ export const userSettings = pgTable('user_settings', {
     .references(() => users.id, { onDelete: 'cascade' })
     .notNull()
     .unique(),
-  dev1Name: text('dev1_name').notNull().default('Erkan'),
+  dev1Name: text('dev1_name').notNull().default('Erkan Erdem'),
   dev1Role: text('dev1_role').notNull().default('Sistem & Backend'),
-  dev2Name: text('dev2_name').notNull().default('Deniz'),
+  dev2Name: text('dev2_name').notNull().default('Yiğit Avcı'),
   dev2Role: text('dev2_role').notNull().default('Ürün & Arayüz'),
   activeModelId: text('active_model_id').notNull().default('gemini-helium'),
   activeVoice: text('active_voice').notNull().default('Kore'),
@@ -53,6 +57,7 @@ export const userSettings = pgTable('user_settings', {
     ),
   autoSaveMemory: boolean('auto_save_memory').notNull().default(true),
   autoApplyActions: boolean('auto_apply_actions').notNull().default(false),
+  personalAssistantEnabled: boolean('personal_assistant_enabled').notNull().default(true),
   theme: text('theme').notNull().default('light'),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
@@ -131,6 +136,8 @@ export const notes = pgTable('notes', {
   visibility: text('visibility').notNull().default('shared'),
   title: text('title').notNull(),
   content: text('content').notNull().default(''),
+  audioDataUrl: text('audio_data_url').notNull().default(''),
+  audioDurationSec: integer('audio_duration_sec').notNull().default(0),
   pinned: boolean('pinned').notNull().default(false),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -246,6 +253,34 @@ export const activityLogs = pgTable('activity_logs', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
+export const personalAssistantMessages = pgTable('personal_assistant_messages', {
+  id: serial('id').primaryKey(),
+  ownerId: integer('owner_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  devSlot: text('dev_slot').notNull().default('dev1'),
+  role: text('role').notNull(),
+  content: text('content').notNull(),
+  modelUsed: text('model_used').notNull().default('gemini-helium'),
+  actionsJson: text('actions_json').notNull().default('[]'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const aiUsageLogs = pgTable('ai_usage_logs', {
+  id: serial('id').primaryKey(),
+  workspaceId: integer('workspace_id').references(() => workspaces.id, { onDelete: 'cascade' }),
+  ownerId: integer('owner_id').references(() => users.id, { onDelete: 'set null' }),
+  devSlot: text('dev_slot').notNull().default('dev1'),
+  feature: text('feature').notNull().default('shared_assistant'),
+  modelId: text('model_id').notNull().default('gemini-helium'),
+  inputTokens: integer('input_tokens').notNull().default(0),
+  outputTokens: integer('output_tokens').notNull().default(0),
+  imageCount: integer('image_count').notNull().default(0),
+  estimatedCostUsdMicros: integer('estimated_cost_usd_micros').notNull().default(0),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+
 export const usersRelations = relations(users, ({ many, one }) => ({
   settings: one(userSettings),
   membership: one(workspaceMembers),
@@ -256,6 +291,7 @@ export const usersRelations = relations(users, ({ many, one }) => ({
   providers: many(assistantProviders),
   memories: many(assistantMemories),
   messages: many(assistantMessages),
+  personalMessages: many(personalAssistantMessages),
 }));
 
 export const projectsRelations = relations(projects, ({ one, many }) => ({

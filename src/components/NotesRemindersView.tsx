@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { CheckCircle2, Circle, Lock, Pin, Plus, Trash2, Users } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { CheckCircle2, Circle, FileText, Lock, Mic, Pin, Plus, Trash2, Users } from 'lucide-react';
 import type {
   AssigneeKey,
   DevKey,
@@ -11,8 +11,18 @@ import type {
   WorkspaceSettings,
 } from '../types';
 import { formatTurkishShortDate } from '../utils/projectMetrics';
+import { VoiceNotePlayer } from './VoiceNotePlayer';
+import { VoiceNoteRecorder } from './VoiceNoteRecorder';
+
+function getTomorrowIso(): string {
+  const d = new Date();
+  d.setDate(d.getDate() + 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
 
 interface NotesRemindersViewProps {
+  isAuthenticated?: boolean;
+  currentDevSlot?: DevKey;
   notes: NoteRecord[];
   reminders: ReminderRecord[];
   projects: ProjectRecord[];
@@ -24,8 +34,11 @@ interface NotesRemindersViewProps {
     scope: NoteScope;
     title: string;
     content: string;
+    audioDataUrl?: string;
+    audioDurationSec?: number;
     pinned?: boolean;
   }) => void;
+  onUpdateNote: (id: number, patch: { title?: string; content?: string }) => void;
   onTogglePinNote: (id: number) => void;
   onDeleteNote: (id: number) => void;
   onAddReminder: (rem: {
@@ -40,31 +53,44 @@ interface NotesRemindersViewProps {
 }
 
 export const NotesRemindersView: React.FC<NotesRemindersViewProps> = ({
+  isAuthenticated = false,
+  currentDevSlot = 'dev1',
   notes,
   reminders,
   projects,
   settings,
   onAddNote,
+  onUpdateNote,
   onTogglePinNote,
   onDeleteNote,
   onAddReminder,
   onToggleReminder,
   onDeleteReminder,
 }) => {
-  const [scopeFilter, setScopeFilter] = useState<'all' | NoteScope>('all');
+  const [scopeFilter, setScopeFilter] = useState<'all' | NoteScope | 'voice'>('all');
+  const [composerMode, setComposerMode] = useState<'text' | 'voice'>('text');
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [scope, setScope] = useState<NoteScope>('project');
-  const [authorDev, setAuthorDev] = useState<DevKey>('dev1');
+  const [authorDev, setAuthorDev] = useState<DevKey>(currentDevSlot);
   const [projectId, setProjectId] = useState<string>('');
 
   const [remTitle, setRemTitle] = useState('');
-  const [remDue, setRemDue] = useState('2026-12-22');
+  const [remDue, setRemDue] = useState(() => getTomorrowIso());
   const [remAssignee, setRemAssignee] = useState<AssigneeKey>('both');
   const [remVisibility, setRemVisibility] = useState<VisibilityScope>('shared');
   const [remProjectId, setRemProjectId] = useState<string>('');
 
-  const filteredNotes = notes.filter((n) => (scopeFilter === 'all' ? true : n.scope === scopeFilter));
+  useEffect(() => {
+    setAuthorDev(currentDevSlot);
+  }, [currentDevSlot]);
+
+  const voiceNotesCount = notes.filter((n) => Boolean(n.audioDataUrl)).length;
+  const filteredNotes = notes.filter((n) => {
+    if (scopeFilter === 'all') return true;
+    if (scopeFilter === 'voice') return Boolean(n.audioDataUrl);
+    return n.scope === scopeFilter;
+  });
 
   const projectTitle = (id: number | null) =>
     id ? (projects.find((p) => p.id === id)?.title ?? 'Proje') : 'Genel';
@@ -104,25 +130,55 @@ export const NotesRemindersView: React.FC<NotesRemindersViewProps> = ({
     <div className="space-y-6">
       <div className="border-b border-[var(--line)] pb-5">
         <h1 className="text-2xl font-semibold tracking-tight text-[var(--ink)]">
-          Not Defteri & Hatırlatıcılar
+          Not Defteri &amp; Hatırlatıcılar
         </h1>
         <p className="mt-1 text-sm text-[var(--muted)]">
-          Bireysel fikir notlarını, proje kararlarını ve zamanı gelen hatırlatmaları tek yerde birleştirin.
+          Yazılı veya sesli notlar alın, tek tıkla yazıya dökün ve ortak ya da kişisel hatırlatmaları yönetin.
         </p>
       </div>
 
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6 items-start">
         <div className="xl:col-span-2 space-y-6">
-          <form onSubmit={handleNoteSubmit} className="rounded-[18px] border border-[var(--line)] bg-[var(--surface)] shadow-[var(--shadow)] p-5 space-y-3">
-            <h2 className="text-sm font-semibold text-[var(--ink)]">Yeni Not Ekle</h2>
+          <div className="rounded-[18px] border border-[var(--line)] bg-[var(--surface)] shadow-[var(--shadow)] p-5 space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-[var(--ink)]">Yeni Not Ekle</h2>
+              <div
+                className="inline-flex items-center gap-1 rounded-lg bg-[var(--surface-2)] p-1"
+                role="tablist"
+                aria-label="Not oluşturma türü"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={composerMode === 'text'}
+                  onClick={() => setComposerMode('text')}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                    composerMode === 'text'
+                      ? 'bg-[var(--surface)] text-[var(--ink)] shadow-sm'
+                      : 'text-[var(--muted)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Yazılı Not</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={composerMode === 'voice'}
+                  onClick={() => setComposerMode('voice')}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                    composerMode === 'voice'
+                      ? 'bg-[var(--surface)] text-[var(--accent)] shadow-sm'
+                      : 'text-[var(--muted)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Sesli Not</span>
+                </button>
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <input
-                required
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="Not başlığı"
-                className="sm:col-span-2 rounded-lg border border-[var(--line)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--ink)]"
-              />
               <select
                 aria-label="Not kapsamı"
                 value={scope}
@@ -133,8 +189,6 @@ export const NotesRemindersView: React.FC<NotesRemindersViewProps> = ({
                 <option value="personal">Kişisel Not</option>
                 <option value="shared">Ortak Not</option>
               </select>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <select
                 aria-label="Yazar geliştirici"
                 value={authorDev}
@@ -156,38 +210,68 @@ export const NotesRemindersView: React.FC<NotesRemindersViewProps> = ({
                 ))}
               </select>
             </div>
-            <textarea
-              rows={3}
-              value={content}
-              onChange={(e) => setContent(e.target.value)}
-              placeholder="Gerekçe, sonraki adım veya hatırlanması gereken teknik detay..."
-              className="w-full rounded-lg border border-[var(--line)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--ink)]"
-            />
-            <div className="flex justify-end">
-              <button
-                type="submit"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--ink)] px-4 py-2 text-sm font-medium text-white hover:opacity-90 transition-colors"
-              >
-                <Plus className="h-4 w-4" aria-hidden="true" />
-                <span>Notu Kaydet</span>
-              </button>
-            </div>
-          </form>
+
+            {composerMode === 'text' ? (
+              <form onSubmit={handleNoteSubmit} className="space-y-3">
+                <input
+                  required
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="Not başlığı"
+                  className="w-full rounded-lg border border-[var(--line)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--ink)]"
+                />
+                <textarea
+                  rows={3}
+                  value={content}
+                  onChange={(e) => setContent(e.target.value)}
+                  placeholder="Gerekçe, sonraki adım veya hatırlanması gereken teknik detay..."
+                  className="w-full rounded-lg border border-[var(--line)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--ink)]"
+                />
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--ink)] px-4 py-2 text-sm font-medium text-white hover:opacity-90 transition-colors"
+                  >
+                    <Plus className="h-4 w-4" aria-hidden="true" />
+                    <span>Notu Kaydet</span>
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <VoiceNoteRecorder
+                defaultOpen
+                isAuthenticated={isAuthenticated}
+                onSaveVoiceNote={(payload) => {
+                  onAddNote({
+                    projectId: projectId ? Number(projectId) : null,
+                    stageId: null,
+                    authorDev,
+                    scope,
+                    title: payload.title,
+                    content: payload.content,
+                    audioDataUrl: payload.audioDataUrl,
+                    audioDurationSec: payload.audioDurationSec,
+                  });
+                }}
+              />
+            )}
+          </div>
 
           <div className="space-y-4">
-            <div className="flex items-center gap-1 p-1 rounded-lg bg-[var(--surface-2)] w-fit" role="tablist" aria-label="Not filtresi">
+            <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[var(--surface-2)] w-fit" role="tablist" aria-label="Not filtresi">
               {[
                 { key: 'all', label: 'Tümü' },
                 { key: 'project', label: 'Proje' },
                 { key: 'personal', label: 'Kişisel' },
                 { key: 'shared', label: 'Ortak' },
+                { key: 'voice', label: voiceNotesCount > 0 ? `Sesli (${voiceNotesCount})` : 'Sesli' },
               ].map((opt) => (
                 <button
                   key={opt.key}
                   type="button"
                   role="tab"
                   aria-selected={scopeFilter === opt.key}
-                  onClick={() => setScopeFilter(opt.key as 'all' | NoteScope)}
+                  onClick={() => setScopeFilter(opt.key as 'all' | NoteScope | 'voice')}
                   className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                     scopeFilter === opt.key
                       ? 'bg-[var(--surface)] text-[var(--ink)] shadow-sm'
@@ -204,11 +288,17 @@ export const NotesRemindersView: React.FC<NotesRemindersViewProps> = ({
                 <div className="p-8 text-sm text-[var(--muted)] text-center">Bu görünümde kayıtlı not yok.</div>
               ) : (
                 filteredNotes.map((note) => (
-                  <article key={note.id} className="p-5 space-y-2">
+                  <article key={note.id} className="p-5 space-y-2.5">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
-                        <h3 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-1.5">
+                        <h3 className="text-sm font-semibold text-[var(--ink)] flex flex-wrap items-center gap-1.5">
                           <span>{note.title}</span>
+                          {note.audioDataUrl && (
+                            <span className="inline-flex items-center gap-0.5 text-[10px] font-medium text-[var(--accent)]">
+                              <Mic className="h-3 w-3" aria-hidden="true" />
+                              Sesli
+                            </span>
+                          )}
                           {note.scope === 'personal' || note.visibility === 'personal' ? (
                             <span className="inline-flex items-center gap-0.5 text-[10px] font-medium text-[var(--accent)]">
                               <Lock className="h-3 w-3" aria-hidden="true" />
@@ -245,9 +335,28 @@ export const NotesRemindersView: React.FC<NotesRemindersViewProps> = ({
                         </button>
                       </div>
                     </div>
-                    <p className="text-sm leading-relaxed text-[var(--ink-2)] whitespace-pre-line">
-                      {note.content}
-                    </p>
+
+                    {note.audioDataUrl && (
+                      <VoiceNotePlayer
+                        audioDataUrl={note.audioDataUrl}
+                        durationSec={note.audioDurationSec}
+                        hasTranscript={Boolean(note.content.trim())}
+                        isAuthenticated={isAuthenticated}
+                        onTranscribed={(transcript) =>
+                          onUpdateNote(note.id, { content: transcript })
+                        }
+                      />
+                    )}
+
+                    {note.content.trim() ? (
+                      <p className="text-sm leading-relaxed text-[var(--ink-2)] whitespace-pre-line">
+                        {note.content}
+                      </p>
+                    ) : note.audioDataUrl ? (
+                      <p className="text-xs italic text-[var(--muted)]">
+                        Yalnızca ses kaydı olarak saklandı. Dilerseniz &ldquo;Yazıya Dök&rdquo; ile metne çevirebilirsiniz.
+                      </p>
+                    ) : null}
                   </article>
                 ))
               )}

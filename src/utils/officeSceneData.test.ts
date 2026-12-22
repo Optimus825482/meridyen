@@ -39,8 +39,8 @@ test('computeOfficeHotspotStats reflects real loose desk notes, personal notes, 
     '2026-12-19T12:00:00Z'
   );
 
-  // Seed has 2 unlinked shared notes and 1 unlinked draft diagram
-  assert.equal(stats.shared_desk.count, 3);
+  // Seed has 3 unlinked shared notes/docs and 1 unlinked draft diagram
+  assert.equal(stats.shared_desk.count, 4);
   assert.equal(stats.projects_board.count, ws.projects.length);
   assert.ok(stats.dev1_desk.title.includes(ws.settings.dev1Name));
   assert.ok(stats.dev2_desk.title.includes(ws.settings.dev2Name));

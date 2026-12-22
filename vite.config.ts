@@ -5,8 +5,29 @@ import fs from 'fs';
 import path from 'path';
 import { defineConfig } from 'vite';
 
-export default defineConfig(() => {
+function readPackageVersion(): string {
+  try {
+    const pkgPath = path.resolve(__dirname, 'package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')) as { version?: string };
+    return typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : '1.0.0';
+  } catch {
+    return '1.0.0';
+  }
+}
+
+export default defineConfig(({ command }) => {
+  const appVersion = readPackageVersion();
+  const builtAt = new Date().toISOString();
+  const compactStamp = builtAt.replace(/[-:TZ.]/g, '').slice(0, 14);
+  const buildId =
+    command === 'build' ? `${appVersion}-${compactStamp}` : `${appVersion}-dev`;
+
   return {
+    define: {
+      __APP_VERSION__: JSON.stringify(appVersion),
+      __APP_BUILD_ID__: JSON.stringify(buildId),
+      __APP_BUILT_AT__: JSON.stringify(builtAt),
+    },
     plugins: [
       react(),
       tailwindcss(),
@@ -15,10 +36,10 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
-          name: 'Meridyen Proje Stüdyosu',
-          short_name: 'Meridyen',
+          name: 'Nexus — Ortak Proje Stüdyosu',
+          short_name: 'Nexus',
           description: 'İki geliştirici için uçtan uca proje, plan, not, zaman çizelgesi, diyagram kanvası ve katmanlı hafızalı asistan.',
-          theme_color: '#faf6ee',
+          theme_color: '#171c31',
           background_color: '#faf6ee',
           display: 'standalone',
           start_url: '/',
@@ -45,9 +66,12 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          cleanupOutdatedCaches: true,
+          skipWaiting: true,
+          clientsClaim: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/version\.json$/],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -84,6 +108,25 @@ export default defineConfig(() => {
           type: 'module',
         },
       }),
+      {
+        name: 'write-version-manifest',
+        apply: 'build',
+        closeBundle(error?: Error): void {
+          if (error) return;
+          const distDir = path.resolve(__dirname, 'dist');
+          if (!fs.existsSync(distDir)) return;
+          const payload = {
+            version: appVersion,
+            buildId,
+            builtAt,
+          };
+          fs.writeFileSync(
+            path.join(distDir, 'version.json'),
+            `${JSON.stringify(payload, null, 2)}\n`,
+            'utf-8'
+          );
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  BarChart3,
   Bot,
   CalendarRange,
   FolderKanban,
@@ -11,6 +13,7 @@ import {
   Search,
   Sparkles,
   Sun,
+  Video,
   X,
 } from 'lucide-react';
 import type {
@@ -45,6 +48,7 @@ interface CommandPaletteModalProps {
   onNavigate: (section: NavSection) => void;
   onOpenProject: (projectId: number) => void;
   onOpenDiagram: (diagramId: number) => void;
+  onOpenPersonalModule?: () => void;
   onNewProject: () => void;
   onToggleTheme: () => void;
 }
@@ -61,6 +65,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onNavigate,
   onOpenProject,
   onOpenDiagram,
+  onOpenPersonalModule,
   onNewProject,
   onToggleTheme,
 }) => {
@@ -115,15 +120,55 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         },
       },
       {
+        id: 'act-call',
+        group: 'Hızlı Eylemler',
+        title: 'Canlı Toplantı Odasını Aç',
+        subtitle: 'Ekran paylaşımı, canlı çizim ve dijital asistan ile görüşme',
+        shortcut: 'M',
+        icon: Video,
+        onSelect: () => {
+          onClose();
+          onNavigate('call');
+        },
+      },
+      {
         id: 'act-assistant',
         group: 'Hızlı Eylemler',
-        title: 'Asistan & Hafıza',
-        subtitle: 'Sesli veya yazılı komut ver, aksiyon önerisi al',
+        title: 'Dijital Asistanım · Ortak Proje Hafızası',
+        subtitle: 'Paylaşılan projelerin ortak hafızasında soru sor veya dosya ekle',
         shortcut: 'A',
         icon: Bot,
         onSelect: () => {
           onClose();
           onNavigate('assistant');
+        },
+      },
+      ...(onOpenPersonalModule
+        ? [
+            {
+              id: 'act-personal-assistant',
+              group: 'Hızlı Eylemler',
+              title: 'Kişisel Dijital Asistanım & Web / Derin Araştırma',
+              subtitle: 'Sana özel katmanlı hafıza, web arama ve araştırma raporları',
+              shortcut: 'P',
+              isPersonal: true,
+              icon: Lock,
+              onSelect: () => {
+                onClose();
+                onOpenPersonalModule();
+              },
+            },
+          ]
+        : []),
+      {
+        id: 'act-settings-usage',
+        group: 'Hızlı Eylemler',
+        title: 'Ayarlar · Kullanım & Maliyetler',
+        subtitle: 'Erkan ve Yiğit yapay zeka kullanım ve maliyet özeti',
+        icon: BarChart3,
+        onSelect: () => {
+          onClose();
+          onNavigate('settings');
         },
       },
       {
@@ -140,6 +185,25 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       },
     ];
 
+    // Cross-project open & blocked tasks prioritized first for instant keyboard tracking
+    for (const p of projects) {
+      for (const st of p.stages) {
+        if (st.status === 'blocked' || st.status === 'in_progress') {
+          items.push({
+            id: `urgent-stage-${p.id}-${st.id}`,
+            group: st.status === 'blocked' ? 'Takılan Görevler' : 'Aktif Görevler',
+            title: st.title,
+            subtitle: `${p.title} · ${st.status === 'blocked' ? 'Takıldı' : 'Sürüyor'} · Bitiş: ${st.endDate}`,
+            icon: st.status === 'blocked' ? AlertTriangle : CalendarRange,
+            onSelect: () => {
+              onClose();
+              onOpenProject(p.id);
+            },
+          });
+        }
+      }
+    }
+
     for (const p of projects) {
       items.push({
         id: `proj-${p.id}`,
@@ -154,6 +218,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         },
       });
       for (const st of p.stages) {
+        if (st.status === 'blocked' || st.status === 'in_progress') continue;
         items.push({
           id: `stage-${p.id}-${st.id}`,
           group: 'Aşamalar',
@@ -228,7 +293,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     }
 
     return items;
-  }, [projects, notes, reminders, diagrams, memories, theme, onClose, onNavigate, onOpenProject, onOpenDiagram, onNewProject, onToggleTheme]);
+  }, [projects, notes, reminders, diagrams, memories, theme, onClose, onNavigate, onOpenProject, onOpenDiagram, onOpenPersonalModule, onNewProject, onToggleTheme]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLocaleLowerCase('tr');

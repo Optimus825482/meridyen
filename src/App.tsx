@@ -1,43 +1,61 @@
 import React, { useEffect, useState } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   Bell,
   Bot,
   Box,
   CalendarRange,
   CheckSquare,
+  ChevronDown,
+  ChevronRight,
   FolderKanban,
   LayoutDashboard,
-  LogIn,
+  Lock,
   LogOut,
+  Maximize2,
   Menu,
+  Minimize2,
   Moon,
   NotebookPen,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelTopClose,
+  PanelTopOpen,
   PenTool,
   Plus,
   Search,
   Settings,
+  Sparkles,
   Sun,
-  Users,
+  Video,
   X,
 } from 'lucide-react';
-import { auth, authFetch, logOut, signInWithGoogle } from './lib/firebase';
+import { authFetch, getSessionToken, logOut, restoreSession } from './lib/firebase';
 import { createSeedWorkspace } from './data/seedData';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
-import type {
-  ActivityActionType,
-  ActivityEntityType,
-  ActivityEntry,
-  AssigneeKey,
-  AssistantActionProposal,
+import { useAppVersionUpdater } from './hooks/useAppVersionUpdater';
+import {
+  AVATAR_DEV1,
+  AVATAR_DEV2,
+  type ActivityActionType,
+  type ActivityEntityType,
+  type ActivityEntry,
+  type AssigneeKey,
+  type AssistantActionProposal,
+  type AssistantAttachment,
+  type AuthUser,
   CanvasElement,
   CanvasViewState,
   DevKey,
+  DevPresenceStatus,
   DiagramRecord,
+  FocusTimerMode,
   MemoryLayer,
   NavSection,
   NoteRecord,
   NoteScope,
+  PersonalAssistantAction,
+  PersonalAssistantMessage,
+  PersonalResearchMode,
   PlanKind,
   ProjectPlan,
   ProjectRecord,
@@ -47,19 +65,31 @@ import type {
   RescuePlanDraft,
   StageChecklistItem,
   StageStatus,
+  StudioLiveState,
   VisibilityScope,
+  WorkspaceModule,
   WorkspaceSettings,
   WorkspaceSnapshot,
 } from './types';
-import { buildRescuePlanDraft } from './utils/deskHelpers';
+import { buildAutoDiagramElements } from './utils/assistantActions';
+import { createInitialStudioLiveState, getDefaultDueDateIso } from './utils/meetingHelpers';
+import { buildRescuePlanDraft, formatDeskNoteTitle, parseDeskNote } from './utils/deskHelpers';
+import {
+  buildPersonalModuleScope,
+  buildSharedMemoryLayerContext,
+  canAccessPersonalModule,
+  filterVisibleNotesForUser,
+  filterVisibleRemindersForUser,
+  migrateLegacyDefaultSettings,
+} from './utils/personalModuleHelpers';
 import { OverviewView } from './components/OverviewView';
 import { ProjectsView } from './components/ProjectsView';
-import { DeveloperPanelsView } from './components/DeveloperPanelsView';
 import { NotesRemindersView } from './components/NotesRemindersView';
 import { TimelineView } from './components/TimelineView';
 import { DiagramCanvasView } from './components/DiagramCanvasView';
 import { AssistantView } from './components/AssistantView';
 import { SettingsView } from './components/SettingsView';
+import { PersonalModuleView } from './components/PersonalModuleView';
 import { NewProjectModal, type NewProjectPayload } from './components/NewProjectModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { ActivityDrawer } from './components/ActivityDrawer';
@@ -68,42 +98,98 @@ import { PixelBanner } from './components/PixelBanner';
 import { OfficeScene3D } from './components/OfficeScene3D';
 import { OfficeZoneDrawer } from './components/OfficeZoneDrawer';
 import { MobileDeskView } from './components/MobileDeskView';
-import type { InteractiveOfficeZone } from './utils/officeSceneData';
+import { AppUpdateDialog } from './components/AppUpdateDialog';
+import { MeetingModeModal, type MeetingApplyPayload } from './components/MeetingModeModal';
+import { StudioPresenceFocusBar } from './components/StudioPresenceFocusBar';
+import { LiveCallRoomView } from './components/LiveCallRoomView';
+import { NexusLogo } from './components/NexusLogo';
+import { LoginScreen } from './components/LoginScreen';
+import { AvatarImage } from './components/AvatarImage';
+import { shortDeskLabel, type InteractiveOfficeZone } from './utils/officeSceneData';
+import type { AmbientSoundscapeId } from './utils/studioAmbientAudio';
 
 const OVERVIEW_MODE_KEY = 'meridyen_overview_mode_v1';
+const PERSONAL_CHATS_KEY = 'tezgah_personal_chats_v1';
+const PREVIEW_DEV_SLOT_KEY = 'tezgah_preview_dev_slot_v1';
+const PERSONAL_ASSISTANT_ENABLED_KEY = 'tezgah_personal_assistant_enabled_v1';
 
-const NAV_ITEMS: Array<{ key: NavSection; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-  { key: 'overview', label: 'Genel Bakış', icon: LayoutDashboard },
-  { key: 'projects', label: 'Projeler', icon: FolderKanban },
-  { key: 'panels', label: 'Geliştirici Panelleri', icon: Users },
-  { key: 'notes', label: 'Notlar & Hatırlatıcı', icon: NotebookPen },
+type NavItemDef = { key: NavSection; label: string; icon: React.ComponentType<{ className?: string }> };
+
+const PRIMARY_NAV_ITEMS: NavItemDef[] = [
+  { key: 'overview', label: 'Ofis & Ortak Masa', icon: LayoutDashboard },
+  { key: 'projects', label: 'Projeler & Planlar', icon: FolderKanban },
+  { key: 'notes', label: 'Notlar & Belgeler', icon: NotebookPen },
+  { key: 'assistant', label: 'Dijital Asistanım', icon: Bot },
+];
+
+const SECONDARY_NAV_ITEMS: NavItemDef[] = [
+  { key: 'call', label: 'Toplantı Odası', icon: Video },
   { key: 'timeline', label: 'Zaman Çizelgesi', icon: CalendarRange },
   { key: 'canvas', label: 'Diyagram Kanvası', icon: PenTool },
-  { key: 'assistant', label: 'Asistan & Hafıza', icon: Bot },
   { key: 'settings', label: 'Ayarlar', icon: Settings },
 ];
 
+const NAV_ITEMS: NavItemDef[] = [...PRIMARY_NAV_ITEMS, ...SECONDARY_NAV_ITEMS];
+
 const PREVIEW_STORAGE_KEY = 'meridyen_preview_workspace_v1';
 const LAST_READ_ACTIVITY_KEY = 'meridyen_last_read_activity_ts';
+const LAST_SEEN_DESK_NOTE_PREFIX = 'meridyen_last_seen_desk_note_ts_';
+
+function loadLastSeenDeskNoteTs(devSlot: DevKey): string {
+  try {
+    return localStorage.getItem(`${LAST_SEEN_DESK_NOTE_PREFIX}${devSlot}`) || '';
+  } catch {
+    return '';
+  }
+}
 
 function loadInitialPreview(): WorkspaceSnapshot {
+  const freshSeed = createSeedWorkspace();
   try {
     const saved = localStorage.getItem(PREVIEW_STORAGE_KEY);
     if (saved) {
       const parsed = JSON.parse(saved) as WorkspaceSnapshot;
       if (parsed && Array.isArray(parsed.projects) && parsed.settings) {
+        const migratedSettings = migrateLegacyDefaultSettings(parsed.settings);
+        const migratedNotes = Array.isArray(parsed.notes)
+          ? parsed.notes.map((n) =>
+              n.title === 'Deniz’in arayüz defteri'
+                ? { ...n, title: 'Yiğit’in arayüz defteri' }
+                : n
+            )
+          : freshSeed.notes;
+        const hasMeetingDoc = migratedNotes.some((n) => n.id === 8);
+        const seedMeetingDoc = freshSeed.notes.find((n) => n.id === 8);
         return {
           ...parsed,
+          settings: migratedSettings,
+          notes: !hasMeetingDoc && seedMeetingDoc ? [seedMeetingDoc, ...migratedNotes] : migratedNotes,
           activities: Array.isArray(parsed.activities)
             ? parsed.activities
-            : createSeedWorkspace().activities,
+            : freshSeed.activities,
         };
       }
     }
   } catch {
     // Fall back to fresh deterministic seed data
   }
-  return createSeedWorkspace();
+  return freshSeed;
+}
+
+function loadPersonalChats(): Record<DevKey, PersonalAssistantMessage[]> {
+  try {
+    const saved = localStorage.getItem(PERSONAL_CHATS_KEY);
+    if (saved) {
+      const parsed = JSON.parse(saved) as Partial<Record<DevKey, PersonalAssistantMessage[]>>;
+      return {
+        dev1: Array.isArray(parsed.dev1) ? parsed.dev1 : [],
+        dev2: Array.isArray(parsed.dev2) ? parsed.dev2 : [],
+      };
+    }
+  } catch {
+    // Ignore parse errors
+  }
+  return { dev1: [], dev2: [] };
 }
 
 function loadLastReadActivityTs(): string {
@@ -114,21 +200,87 @@ function loadLastReadActivityTs(): string {
   }
 }
 
+function loadPreviewDevSlot(): DevKey {
+  try {
+    const saved = localStorage.getItem(PREVIEW_DEV_SLOT_KEY);
+    return saved === 'dev2' ? 'dev2' : 'dev1';
+  } catch {
+    return 'dev1';
+  }
+}
+
+function loadPreviewAssistantEnabled(): Record<DevKey, boolean> {
+  try {
+    const saved = localStorage.getItem(PERSONAL_ASSISTANT_ENABLED_KEY);
+    if (saved) {
+      const parsed = JSON.parse(saved) as Partial<Record<DevKey, boolean>>;
+      return {
+        dev1: typeof parsed.dev1 === 'boolean' ? parsed.dev1 : true,
+        dev2: typeof parsed.dev2 === 'boolean' ? parsed.dev2 : true,
+      };
+    }
+  } catch {
+    // Ignore parse errors
+  }
+  return { dev1: true, dev2: true };
+}
+
 export default function App() {
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<AuthUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [workspace, setWorkspace] = useState<WorkspaceSnapshot>(() => loadInitialPreview());
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
   const [apiError, setApiError] = useState('');
 
+  const [activeModule, setActiveModule] = useState<WorkspaceModule>('shared');
+  const [previewDevSlot, setPreviewDevSlot] = useState<DevKey>(() => loadPreviewDevSlot());
+  const [previewAssistantEnabled, setPreviewAssistantEnabled] = useState<Record<DevKey, boolean>>(() =>
+    loadPreviewAssistantEnabled()
+  );
+  const [personalChats, setPersonalChats] = useState<Record<DevKey, PersonalAssistantMessage[]>>(() =>
+    loadPersonalChats()
+  );
   const [activeNav, setActiveNav] = useState<NavSection>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('nexus_sidebar_collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [headerCollapsed, setHeaderCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('nexus_header_collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [selectedProjectId, setSelectedProjectId] = useState<number | null>(1);
   const [activeDiagramId, setActiveDiagramId] = useState<number | null>(1);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [meetingModalOpen, setMeetingModalOpen] = useState(false);
+  const [meetingInitialProjectId, setMeetingInitialProjectId] = useState<number | null>(null);
+  const [meetingPrefill, setMeetingPrefill] = useState<{
+    title: string;
+    transcript: string;
+    autoRun: boolean;
+  }>({ title: '', transcript: '', autoRun: false });
+  const [studioLive, setStudioLive] = useState<StudioLiveState>(() => createInitialStudioLiveState());
+  const [activeAmbientSound, setActiveAmbientSound] = useState<AmbientSoundscapeId | null>(null);
+  const [celebrationSeq, setCelebrationSeq] = useState(0);
+  const [liveCallParticipantCount, setLiveCallParticipantCount] = useState(0);
+  const [isInLiveCall, setIsInLiveCall] = useState(false);
+  const prevStatusBeforeMeetingRef = React.useRef<DevPresenceStatus | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [activityDrawerOpen, setActivityDrawerOpen] = useState(false);
   const [lastReadActivityTs, setLastReadActivityTs] = useState<string>(() => loadLastReadActivityTs());
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
+  const [lastSeenDeskNoteTs, setLastSeenDeskNoteTs] = useState<string>(() =>
+    loadLastSeenDeskNoteTs('dev1')
+  );
+  const deskToastInitRef = React.useRef<boolean>(false);
+  const seenDeskToastIdsRef = React.useRef<Set<number>>(new Set());
   const [rescuingProjectId, setRescuingProjectId] = useState<number | null>(null);
   const [overviewMode, setOverviewMode] = useState<'office3d' | 'classic'>(() => {
     try {
@@ -139,7 +291,6 @@ export default function App() {
     }
   });
   const [activeOfficeZone, setActiveOfficeZone] = useState<InteractiveOfficeZone | null>(null);
-  const [forceMobile3D, setForceMobile3D] = useState(false);
   const [isDesktop, setIsDesktop] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : true
   );
@@ -155,7 +306,6 @@ export default function App() {
 
   const setAndSaveOverviewMode = (mode: 'office3d' | 'classic') => {
     setOverviewMode(mode);
-    setForceMobile3D(mode === 'office3d');
     try {
       localStorage.setItem(OVERVIEW_MODE_KEY, mode);
     } catch {
@@ -173,6 +323,17 @@ export default function App() {
   };
 
   const isOnline = useOnlineStatus();
+  const {
+    currentVersion,
+    pendingUpdate,
+    isUpdating,
+    confirmUpdateAndReset,
+    updatedNotice,
+    dismissUpdatedNotice,
+    isChecking: checkingUpdate,
+    checkForUpdate,
+    forceResetCacheAndReload,
+  } = useAppVersionUpdater();
 
   useEffect(() => {
     const onScroll = () => {
@@ -205,14 +366,44 @@ export default function App() {
   }, [workspace, user, authReady]);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (nextUser) => {
-      setUser(nextUser);
+    if (!user) {
+      try {
+        localStorage.setItem(PERSONAL_CHATS_KEY, JSON.stringify(personalChats));
+      } catch {
+        // Ignore storage quota issues
+      }
+    }
+  }, [personalChats, user]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(PREVIEW_DEV_SLOT_KEY, previewDevSlot);
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [previewDevSlot]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(PERSONAL_ASSISTANT_ENABLED_KEY, JSON.stringify(previewAssistantEnabled));
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [previewAssistantEnabled]);
+
+  useEffect(() => {
+    let cancelled = false;
+    restoreSession().then(async (restored) => {
+      if (cancelled) return;
+      setUser(restored);
       setAuthReady(true);
-      if (nextUser) {
+      if (restored) {
         await fetchCloudWorkspace();
       }
     });
-    return () => unsub();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -220,6 +411,19 @@ export default function App() {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setPaletteOpen((prev) => !prev);
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key === '\\') {
+        e.preventDefault();
+        setSidebarCollapsed((prev) => {
+          const next = !prev;
+          try {
+            localStorage.setItem('nexus_sidebar_collapsed', next ? '1' : '0');
+          } catch {
+            // ignore
+          }
+          return next;
+        });
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -231,17 +435,44 @@ export default function App() {
       if (newProjectOpen || paletteOpen) return;
 
       const key = e.key.toLowerCase();
+      if (e.shiftKey && key === 'f') {
+        e.preventDefault();
+        setSidebarCollapsed((prevSide) => {
+          const shouldExpand = prevSide && headerCollapsed;
+          const next = !shouldExpand;
+          setHeaderCollapsed(next);
+          try {
+            localStorage.setItem('nexus_sidebar_collapsed', next ? '1' : '0');
+            localStorage.setItem('nexus_header_collapsed', next ? '1' : '0');
+          } catch {
+            // ignore
+          }
+          return next;
+        });
+        return;
+      }
       if (key === 'n') {
         e.preventDefault();
         setNewProjectOpen(true);
+      } else if (key === 'm') {
+        e.preventDefault();
+        setActiveModule('shared');
+        setActiveNav('call');
+      } else if (key === 'p') {
+        e.preventDefault();
+        const slot: DevKey = user ? workspace.workspaceInfo?.myDevSlot ?? 'dev1' : previewDevSlot;
+        setActiveModule(slot);
       } else if (key === 'c') {
         e.preventDefault();
+        setActiveModule('shared');
         setActiveNav('canvas');
       } else if (key === 't') {
         e.preventDefault();
+        setActiveModule('shared');
         setActiveNav('timeline');
       } else if (key === 'a') {
         e.preventDefault();
+        setActiveModule('shared');
         setActiveNav('assistant');
       } else if (key === 'd') {
         e.preventDefault();
@@ -256,7 +487,177 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [newProjectOpen, paletteOpen]);
+  }, [newProjectOpen, paletteOpen, headerCollapsed, user, workspace.workspaceInfo?.myDevSlot, previewDevSlot]);
+
+  const handleToggleSidebar = () => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('nexus_sidebar_collapsed', next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const handleToggleHeader = () => {
+    setHeaderCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('nexus_header_collapsed', next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const handleToggleCleanChrome = () => {
+    const nextCollapsed = !(sidebarCollapsed && headerCollapsed);
+    setSidebarCollapsed(nextCollapsed);
+    setHeaderCollapsed(nextCollapsed);
+    try {
+      localStorage.setItem('nexus_sidebar_collapsed', nextCollapsed ? '1' : '0');
+      localStorage.setItem('nexus_header_collapsed', nextCollapsed ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  };
+
+  const currentDevSlot: DevKey = user
+    ? user.devSlot ?? workspace.workspaceInfo?.myDevSlot ?? 'dev1'
+    : previewDevSlot;
+  const currentDevName =
+    currentDevSlot === 'dev1' ? workspace.settings.dev1Name : workspace.settings.dev2Name;
+  const personalAssistantEnabled: boolean = user
+    ? workspace.settings.personalAssistantEnabled ?? true
+    : previewAssistantEnabled[currentDevSlot];
+
+  const visibleNotes = filterVisibleNotesForUser(workspace.notes, currentDevSlot);
+  const visibleReminders = filterVisibleRemindersForUser(workspace.reminders, currentDevSlot);
+
+  useEffect(() => {
+    if (activeModule !== 'shared' && !canAccessPersonalModule(currentDevSlot, activeModule)) {
+      setActiveModule('shared');
+    }
+  }, [currentDevSlot, activeModule]);
+
+  useEffect(() => {
+    setLastSeenDeskNoteTs(loadLastSeenDeskNoteTs(currentDevSlot));
+    deskToastInitRef.current = false;
+    seenDeskToastIdsRef.current = new Set();
+  }, [currentDevSlot]);
+
+  useEffect(() => {
+    if (SECONDARY_NAV_ITEMS.some((item) => item.key === activeNav)) {
+      setToolsMenuOpen(true);
+    }
+  }, [activeNav]);
+
+  const incomingDeskNotes = workspace.notes.filter((n) => {
+    const parsed = parseDeskNote(n);
+    return Boolean(parsed && parsed.targetDev === currentDevSlot && n.authorDev !== currentDevSlot);
+  });
+
+  const unreadDeskNoteCount = incomingDeskNotes.filter((n) =>
+    lastSeenDeskNoteTs ? n.createdAt > lastSeenDeskNoteTs : true
+  ).length;
+
+  const overdueTaskCount = React.useMemo(() => {
+    const now = new Date();
+    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const todayMs = Date.parse(`${todayIso}T00:00:00Z`);
+    let count = 0;
+    for (const p of workspace.projects) {
+      for (const s of p.stages) {
+        if (s.status !== 'done' && s.endDate) {
+          const endMs = Date.parse(`${s.endDate.slice(0, 10)}T00:00:00Z`);
+          if (Number.isFinite(endMs) && endMs < todayMs) count += 1;
+        }
+      }
+    }
+    return count;
+  }, [workspace.projects]);
+
+  const handleMarkDeskNotesRead = React.useCallback(() => {
+    const nowIso = new Date().toISOString();
+    const latestTs = incomingDeskNotes.reduce(
+      (max, n) => (n.createdAt > max ? n.createdAt : max),
+      nowIso
+    );
+    setLastSeenDeskNoteTs((prev) => (prev >= latestTs ? prev : latestTs));
+    try {
+      localStorage.setItem(`${LAST_SEEN_DESK_NOTE_PREFIX}${currentDevSlot}`, latestTs);
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [incomingDeskNotes, currentDevSlot]);
+
+  useEffect(() => {
+    if (!user) return;
+    if (!deskToastInitRef.current) {
+      if (loadingWorkspace) return;
+      for (const n of incomingDeskNotes) {
+        seenDeskToastIdsRef.current.add(n.id);
+      }
+      deskToastInitRef.current = true;
+      return;
+    }
+    const newlyArrived = incomingDeskNotes.filter((n) => !seenDeskToastIdsRef.current.has(n.id));
+    if (newlyArrived.length > 0) {
+      for (const n of newlyArrived) {
+        seenDeskToastIdsRef.current.add(n.id);
+      }
+      const latest = newlyArrived[0];
+      const parsed = parseDeskNote(latest);
+      const senderName =
+        latest.authorDev === 'dev1' ? workspace.settings.dev1Name : workspace.settings.dev2Name;
+      showToast(
+        `${senderName} masana yeni not bıraktı${parsed?.displayTitle ? `: ${parsed.displayTitle}` : ''}`
+      );
+    }
+  }, [incomingDeskNotes, user, loadingWorkspace, workspace.settings.dev1Name, workspace.settings.dev2Name]);
+
+  useEffect(() => {
+    if (!user || !isOnline) return;
+    let cancelled = false;
+    const syncNotesSilently = async () => {
+      if (document.visibilityState !== 'visible') return;
+      try {
+        const resp = await authFetch('/api/workspace');
+        if (!resp.ok || cancelled) return;
+        const data = await resp.json();
+        const remoteNotes = data?.snapshot?.notes;
+        const remoteActivities = data?.snapshot?.activities;
+        if (!cancelled && Array.isArray(remoteNotes)) {
+          setWorkspace((prev) => {
+            const prevSig = prev.notes.map((n) => `${n.id}:${n.updatedAt ?? ''}`).join('|');
+            const nextSig = remoteNotes.map((n: NoteRecord) => `${n.id}:${n.updatedAt ?? ''}`).join('|');
+            const prevActs = prev.activities ?? [];
+            const nextActs = Array.isArray(remoteActivities) ? remoteActivities : prevActs;
+            const prevActSig = prevActs.map((a) => `${a.id}`).join('|');
+            const nextActSig = nextActs.map((a: ActivityEntry) => `${a.id}`).join('|');
+            if (prevSig === nextSig && prevActSig === nextActSig) return prev;
+            return {
+              ...prev,
+              notes: remoteNotes,
+              ...(Array.isArray(remoteActivities) ? { activities: remoteActivities } : {}),
+            };
+          });
+        }
+      } catch {
+        // Silent background poll
+      }
+    };
+    const timer = window.setInterval(() => {
+      void syncNotesSilently();
+    }, 18000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [user, isOnline]);
 
   const fetchCloudWorkspace = async () => {
     setLoadingWorkspace(true);
@@ -266,6 +667,16 @@ export default function App() {
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || 'Çalışma alanı yüklenemedi.');
       setWorkspace(data.snapshot);
+      const mySlot: DevKey = data.snapshot.workspaceInfo?.myDevSlot ?? 'dev1';
+      const cloudPersonalMsgs: PersonalAssistantMessage[] = Array.isArray(
+        data.snapshot.personalMessages
+      )
+        ? data.snapshot.personalMessages
+        : [];
+      setPersonalChats({
+        dev1: mySlot === 'dev1' ? cloudPersonalMsgs : [],
+        dev2: mySlot === 'dev2' ? cloudPersonalMsgs : [],
+      });
       if (data.snapshot.projects?.[0]) {
         setSelectedProjectId(data.snapshot.projects[0].id);
       }
@@ -279,26 +690,94 @@ export default function App() {
     }
   };
 
-  const handleSignIn = async () => {
+  const handleLoginSuccess = async (authedUser: AuthUser) => {
     setApiError('');
-    try {
-      await signInWithGoogle();
-    } catch (err) {
-      setApiError(err instanceof Error ? err.message : 'Google ile giriş tamamlanamadı.');
-    }
+    setUser(authedUser);
+    setAuthReady(true);
+    await fetchCloudWorkspace();
+    showToast(`Hoş geldin, ${authedUser.displayName}`);
+  };
+
+  const handleProfileUpdated = (updatedUser: AuthUser) => {
+    setUser(updatedUser);
+    setWorkspace((prev) => ({
+      ...prev,
+      settings: {
+        ...prev.settings,
+        ...(updatedUser.devSlot === 'dev2'
+          ? {
+              dev2Name: updatedUser.displayName,
+              dev2AvatarUrl: updatedUser.avatarUrl,
+            }
+          : {
+              dev1Name: updatedUser.displayName,
+              dev1AvatarUrl: updatedUser.avatarUrl,
+            }),
+      },
+      workspaceInfo: prev.workspaceInfo
+        ? {
+            ...prev.workspaceInfo,
+            members: prev.workspaceInfo.members.map((m) =>
+              m.userId === updatedUser.id
+                ? { ...m, displayName: updatedUser.displayName, avatarUrl: updatedUser.avatarUrl }
+                : m
+            ),
+          }
+        : prev.workspaceInfo,
+    }));
   };
 
   const handleSignOut = async () => {
     await logOut();
+    setUser(null);
     setWorkspace(loadInitialPreview());
+    setPersonalChats(loadPersonalChats());
+    setActiveModule('shared');
+    setActiveNav('overview');
   };
 
   const handleNavigate = (section: NavSection) => {
+    setActiveModule('shared');
     setActiveNav(section);
     setMobileMenuOpen(false);
   };
 
-  const actorLabel = user?.displayName || workspace.settings.dev1Name;
+  const handleSelectModule = (mod: WorkspaceModule) => {
+    if (mod !== 'shared' && !canAccessPersonalModule(currentDevSlot, mod)) {
+      showToast('Yalnızca kendi kişisel dijital asistanınıza erişebilirsiniz.');
+      return;
+    }
+    setActiveModule(mod);
+    setActiveOfficeZone(null);
+    setMobileMenuOpen(false);
+  };
+
+  const handleSwitchPreviewDevSlot = (nextSlot: DevKey) => {
+    if (user || nextSlot === previewDevSlot) return;
+    setPreviewDevSlot(nextSlot);
+    setActiveOfficeZone(null);
+    if (activeModule !== 'shared') {
+      setActiveModule(nextSlot);
+    }
+    const nextName =
+      nextSlot === 'dev1' ? workspace.settings.dev1Name : workspace.settings.dev2Name;
+    showToast(`Aktif hesap önizlemesi: ${nextName}`);
+  };
+
+  const handleTogglePersonalAssistant = async (enabled: boolean) => {
+    if (user) {
+      await handleUpdateSettings({ personalAssistantEnabled: enabled });
+    } else {
+      setPreviewAssistantEnabled((prev) => ({ ...prev, [currentDevSlot]: enabled }));
+    }
+    showToast(
+      enabled
+        ? '2. katman kişisel dijital asistan aktif edildi'
+        : '2. katman kişisel dijital asistan pasif (kapalı) konuma alındı'
+    );
+  };
+
+  const actorLabel = user?.displayName || currentDevName;
 
   const activities = workspace.activities ?? [];
   const unreadActivityCount = activities.filter((a) =>
@@ -358,7 +837,7 @@ export default function App() {
     }
   };
 
-  const handleCreateProject = async (payload: NewProjectPayload) => {
+  const handleCreateProject = async (payload: NewProjectPayload): Promise<number | null> => {
     const now = new Date().toISOString();
     if (user) {
       try {
@@ -382,10 +861,11 @@ export default function App() {
           summary: `${data.project.title}`,
           detail: 'Yeni proje oluşturuldu',
         });
+        return data.project.id as number;
       } catch (err) {
         setApiError(err instanceof Error ? err.message : 'Proje kaydedilemedi.');
       }
-      return;
+      return null;
     }
 
     const tempId = Date.now();
@@ -440,6 +920,7 @@ export default function App() {
       summary: nextProj.title,
       detail: 'Yeni proje oluşturuldu',
     });
+    return tempId;
   };
 
   const handleUpdateProject = async (id: number, patch: Partial<ProjectRecord>) => {
@@ -737,6 +1218,9 @@ export default function App() {
           : p
       ),
     }));
+    if (patch.status === 'done' && existingStage?.status !== 'done') {
+      setCelebrationSeq((s) => s + 1);
+    }
     if (toastMsg) showToast(toastMsg);
     if (patch.status || patch.title || patch.startDate || patch.endDate) {
       logActivity({
@@ -824,18 +1308,26 @@ export default function App() {
     scope: NoteScope;
     title: string;
     content: string;
+    audioDataUrl?: string;
+    audioDurationSec?: number;
     pinned?: boolean;
   }) => {
     const now = new Date().toISOString();
+    const normalizedNote =
+      note.scope === 'personal'
+        ? { ...note, authorDev: currentDevSlot, visibility: 'personal' as VisibilityScope }
+        : { ...note, visibility: 'shared' as VisibilityScope };
+    const isVoiceNote = Boolean(normalizedNote.audioDataUrl);
     if (user) {
       try {
         const resp = await authFetch('/api/notes', {
           method: 'POST',
-          body: JSON.stringify(note),
+          body: JSON.stringify(normalizedNote),
         });
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.error);
         setWorkspace((prev) => ({ ...prev, notes: [data.note, ...prev.notes] }));
+        if (isVoiceNote) showToast('Sesli not kaydedildi');
       } catch (err) {
         setApiError(err instanceof Error ? err.message : 'Not kaydedilemedi.');
       }
@@ -847,14 +1339,15 @@ export default function App() {
       notes: [
         {
           id: Date.now(),
-          ...note,
-          pinned: Boolean(note.pinned),
+          ...normalizedNote,
+          pinned: Boolean(normalizedNote.pinned),
           createdAt: now,
           updatedAt: now,
         },
         ...prev.notes,
       ],
     }));
+    if (isVoiceNote) showToast('Sesli not kaydedildi');
   };
 
   const handleTogglePinNote = async (id: number) => {
@@ -927,11 +1420,12 @@ export default function App() {
     dueDate: string;
   }) => {
     const visibility: VisibilityScope = rem.visibility ?? 'shared';
+    const assignee: AssigneeKey = visibility === 'personal' ? currentDevSlot : rem.assignee;
     if (user) {
       try {
         const resp = await authFetch('/api/reminders', {
           method: 'POST',
-          body: JSON.stringify({ ...rem, visibility, stageId: null, completed: false }),
+          body: JSON.stringify({ ...rem, assignee, visibility, stageId: null, completed: false }),
         });
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.error);
@@ -946,7 +1440,7 @@ export default function App() {
       ...prev,
       reminders: [
         ...prev.reminders,
-        { id: Date.now(), stageId: null, completed: false, ...rem, visibility },
+        { id: Date.now(), stageId: null, completed: false, ...rem, assignee, visibility },
       ],
     }));
   };
@@ -954,6 +1448,9 @@ export default function App() {
   const handleToggleReminder = async (id: number) => {
     const target = workspace.reminders.find((r) => r.id === id);
     if (!target) return;
+    if (!target.completed) {
+      setCelebrationSeq((s) => s + 1);
+    }
     setWorkspace((prev) => ({
       ...prev,
       reminders: prev.reminders.map((r) => (r.id === id ? { ...r, completed: !r.completed } : r)),
@@ -967,6 +1464,9 @@ export default function App() {
   };
 
   const handleToggleReminderById = async (id: number, completed: boolean) => {
+    if (completed) {
+      setCelebrationSeq((s) => s + 1);
+    }
     setWorkspace((prev) => ({
       ...prev,
       reminders: prev.reminders.map((r) => (r.id === id ? { ...r, completed } : r)),
@@ -1112,6 +1612,405 @@ export default function App() {
       summary: trimmed,
       detail: 'Ortak masaya hızlı not bırakıldı',
     });
+  };
+
+  const handleAddSharedDeskDoc = async (
+    authorDev: DevKey,
+    title: string,
+    content: string,
+    audio?: { audioDataUrl?: string; audioDurationSec?: number }
+  ) => {
+    const trimmed = title.trim();
+    if (!trimmed) return;
+    await handleAddNote({
+      projectId: null,
+      stageId: null,
+      authorDev,
+      scope: 'shared',
+      title: trimmed,
+      content: content.trim(),
+      audioDataUrl: audio?.audioDataUrl,
+      audioDurationSec: audio?.audioDurationSec,
+      pinned: false,
+    });
+    const isVoice = Boolean(audio?.audioDataUrl);
+    showToast(isVoice ? 'Sesli not ortak masaya bırakıldı' : 'Ortak belge masaya kaydedildi');
+    logActivity({
+      entityType: 'desk',
+      action: 'created',
+      summary: trimmed,
+      detail: `${authorDev === 'dev1' ? workspace.settings.dev1Name : workspace.settings.dev2Name} ortak masaya ${
+        isVoice ? 'sesli not' : 'belge'
+      } bıraktı`,
+    });
+  };
+
+  const handleLeaveDeskNote = async (
+    targetDev: DevKey,
+    title: string,
+    content: string,
+    audio?: { audioDataUrl?: string; audioDurationSec?: number }
+  ) => {
+    const trimmed = title.trim();
+    if (!trimmed) return;
+    await handleAddNote({
+      projectId: null,
+      stageId: null,
+      authorDev: currentDevSlot,
+      scope: 'shared',
+      title: formatDeskNoteTitle(targetDev, trimmed),
+      content: content.trim(),
+      audioDataUrl: audio?.audioDataUrl,
+      audioDurationSec: audio?.audioDurationSec,
+      pinned: false,
+    });
+    const senderName =
+      currentDevSlot === 'dev1' ? workspace.settings.dev1Name : workspace.settings.dev2Name;
+    const recipientName =
+      targetDev === 'dev1' ? workspace.settings.dev1Name : workspace.settings.dev2Name;
+    const isVoice = Boolean(audio?.audioDataUrl);
+    showToast(
+      isVoice
+        ? `${recipientName} masasına sesli not bırakıldı`
+        : `${recipientName} masasına not bırakıldı`
+    );
+    logActivity({
+      entityType: 'desk',
+      action: 'created',
+      summary: trimmed,
+      detail: `${senderName}, ${recipientName} masasına ${isVoice ? 'sesli not' : 'not'} bıraktı`,
+    });
+  };
+
+  const handleSendPersonalAssistantMessage = async (
+    devKey: DevKey,
+    text: string,
+    inputMode: 'text' | 'voice' = 'text',
+    researchMode: PersonalResearchMode = 'chat',
+    attachments: AssistantAttachment[] = []
+  ): Promise<PersonalAssistantMessage> => {
+    if (!canAccessPersonalModule(currentDevSlot, devKey)) {
+      throw new Error('Yalnızca kendi kişisel dijital asistanınıza erişebilirsiniz.');
+    }
+    if (!personalAssistantEnabled) {
+      throw new Error('2. katman kişisel dijital asistan şu an pasif (kapalı). Önce aktif hale getirin.');
+    }
+
+    const scope = buildPersonalModuleScope(
+      devKey,
+      workspace.settings,
+      workspace.projects,
+      visibleNotes,
+      visibleReminders
+    );
+    const sharedMemory = buildSharedMemoryLayerContext(
+      workspace.projects,
+      visibleNotes,
+      workspace.diagrams,
+      workspace.memories
+    );
+    const sharedDeskCount =
+      visibleNotes.filter((n) => n.projectId === null && n.scope !== 'personal').length +
+      workspace.diagrams.filter((d) => d.projectId === null).length;
+
+    const userMsg: PersonalAssistantMessage = {
+      id: `pmsg-u-${Date.now()}`,
+      devKey,
+      role: 'user',
+      content: text,
+      inputMode,
+      researchMode,
+      attachments: attachments.map((att) => ({
+        id: att.id,
+        name: att.name,
+        mimeType: att.mimeType,
+        kind: att.kind,
+        sizeBytes: att.sizeBytes,
+      })),
+      createdAt: new Date().toISOString(),
+    };
+
+    const existingHistory = personalChats[devKey].slice(-8).map((m) => ({
+      role: m.role,
+      content: m.content,
+    }));
+
+    setPersonalChats((prev) => ({
+      ...prev,
+      [devKey]: [...prev[devKey], userMsg],
+    }));
+
+    const payloadBody = JSON.stringify({
+      devKey,
+      personName: scope.personName,
+      personRole: scope.personRole,
+      partnerName: scope.partnerName,
+      message: text,
+      modelId: workspace.settings.activeModelId,
+      researchMode,
+      assistantEnabled: personalAssistantEnabled,
+      history: existingHistory,
+      sharedMemory,
+      attachments,
+      context: {
+        personalNotes: scope.personalNotes.slice(0, 12).map((n) => ({
+          title: n.title,
+          content: n.content.slice(0, 600),
+        })),
+        personalReminders: scope.personalReminders.slice(0, 12).map((r) => ({
+          title: r.title,
+          dueDate: r.dueDate,
+          completed: r.completed,
+        })),
+        assignedStages: scope.assignedStages.slice(0, 12).map(({ project, stage }) => ({
+          projectTitle: project.title,
+          stageTitle: stage.title,
+          status: stage.status,
+          endDate: stage.endDate,
+        })),
+        sharedDeskCount,
+      },
+    });
+
+    const resp = user
+      ? await authFetch('/api/assistant/personal-chat', {
+          method: 'POST',
+          body: payloadBody,
+        })
+      : await fetch('/api/assistant/personal-chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payloadBody,
+        });
+
+    const data = await resp.json();
+    if (!resp.ok) {
+      throw new Error(data.error || 'Kişisel dijital asistan şu an yanıt veremedi.');
+    }
+
+    const assistantMsg: PersonalAssistantMessage = {
+      id: `pmsg-a-${Date.now()}`,
+      devKey,
+      role: 'assistant',
+      content: data.reply,
+      researchMode: data.researchMode ?? researchMode,
+      modelUsed: data.modelUsed,
+      actions: Array.isArray(data.actions) ? data.actions : [],
+      sources: Array.isArray(data.sources) ? data.sources : [],
+      searchQueries: Array.isArray(data.searchQueries) ? data.searchQueries : [],
+      researchAngles: Array.isArray(data.researchAngles) ? data.researchAngles : [],
+      createdAt: new Date().toISOString(),
+    };
+
+    setPersonalChats((prev) => ({
+      ...prev,
+      [devKey]: [...prev[devKey], assistantMsg],
+    }));
+
+    return assistantMsg;
+  };
+
+  const handleConvertResearchToProject = async (title: string, content: string) => {
+    const body = JSON.stringify({
+      devKey: currentDevSlot,
+      kind: 'project',
+      title,
+      content,
+    });
+    const resp = user
+      ? await authFetch('/api/assistant/research-to-artifact', { method: 'POST', body })
+      : await fetch('/api/assistant/research-to-artifact', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body,
+        });
+    const data = await resp.json();
+    if (!resp.ok || !data?.draft) {
+      throw new Error(data?.error || 'Araştırma raporu proje planına dönüştürülemedi.');
+    }
+
+    const draft = data.draft as {
+      title: string;
+      summary: string;
+      goal: string;
+      category: string;
+      primaryPlanName: string;
+      primaryPlanRationale: string;
+      altPlanName: string;
+      altPlanRationale: string;
+      stages?: Array<{
+        title: string;
+        description: string;
+        assignee: AssigneeKey;
+        startDate: string;
+        endDate: string;
+        nextStep: string;
+      }>;
+    };
+
+    const createdProjectId = await handleCreateProject({
+      title: draft.title,
+      summary: draft.summary,
+      goal: draft.goal,
+      status: 'planning',
+      priority: 'medium',
+      leadDev: currentDevSlot,
+      category: draft.category || 'Araştırma & Ar-Ge',
+      targetDate: getDefaultDueDateIso(21),
+      primaryPlanName: draft.primaryPlanName || 'Plan A · Ana Uygulama',
+      primaryPlanRationale: draft.primaryPlanRationale || '',
+      altPlanName: draft.altPlanName || 'Plan B · Hızlı MVP',
+      altPlanRationale: draft.altPlanRationale || '',
+    });
+
+    if (createdProjectId && Array.isArray(draft.stages)) {
+      for (const stage of draft.stages.slice(0, 5)) {
+        await handleAddStage(createdProjectId, {
+          title: stage.title,
+          description: stage.description,
+          planId: null,
+          assignee: stage.assignee,
+          startDate: stage.startDate,
+          endDate: stage.endDate,
+          acceptanceCriteria: '',
+          nextStep: stage.nextStep,
+        });
+      }
+    }
+
+    setActiveModule('shared');
+    setActiveNav('projects');
+    if (createdProjectId) setSelectedProjectId(createdProjectId);
+    showToast(`Proje planı oluşturuldu: ${draft.title}`);
+  };
+
+  const handleConvertResearchToDiagram = async (title: string, content: string) => {
+    const body = JSON.stringify({
+      devKey: currentDevSlot,
+      kind: 'diagram',
+      title,
+      content,
+    });
+    const resp = user
+      ? await authFetch('/api/assistant/research-to-artifact', { method: 'POST', body })
+      : await fetch('/api/assistant/research-to-artifact', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body,
+        });
+    const data = await resp.json();
+    if (!resp.ok || !data?.draft) {
+      throw new Error(data?.error || 'Araştırma raporu diyagrama dönüştürülemedi.');
+    }
+
+    const draft = data.draft as {
+      title: string;
+      description: string;
+      elements: CanvasElement[];
+    };
+    const viewState: CanvasViewState = {
+      offsetX: 60,
+      offsetY: 40,
+      zoom: 1,
+      gridSnap: true,
+      handDrawn: false,
+    };
+
+    if (user) {
+      const saveResp = await authFetch('/api/diagrams', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: draft.title,
+          description: draft.description,
+          projectId: null,
+          visibility: 'shared',
+          elements: draft.elements,
+          viewState,
+        }),
+      });
+      const saveData = await saveResp.json();
+      if (!saveResp.ok || !saveData?.diagram) {
+        throw new Error(saveData?.error || 'Diyagram kaydedilemedi.');
+      }
+      setWorkspace((prev) => ({ ...prev, diagrams: [saveData.diagram, ...prev.diagrams] }));
+      setActiveDiagramId(saveData.diagram.id);
+    } else {
+      const tempId = Date.now() + 77;
+      setWorkspace((prev) => ({
+        ...prev,
+        diagrams: [
+          {
+            id: tempId,
+            projectId: null,
+            visibility: 'shared',
+            title: draft.title,
+            description: draft.description,
+            elements: draft.elements,
+            viewState,
+            updatedAt: new Date().toISOString(),
+          },
+          ...prev.diagrams,
+        ],
+      }));
+      setActiveDiagramId(tempId);
+    }
+
+    setActiveModule('shared');
+    setActiveNav('canvas');
+    showToast(`Diyagram oluşturuldu: ${draft.title}`);
+  };
+
+  const handleApplyPersonalAction = async (
+    devKey: DevKey,
+    messageId: string,
+    action: PersonalAssistantAction
+  ) => {
+    if (!canAccessPersonalModule(currentDevSlot, devKey)) return;
+    if (action.type === 'add_personal_note') {
+      await handleAddNote({
+        projectId: null,
+        stageId: null,
+        authorDev: devKey,
+        scope: 'personal',
+        title: action.title,
+        content: action.content || '',
+      });
+      showToast('Kişisel masaya not eklendi');
+    } else if (action.type === 'add_personal_reminder') {
+      await handleAddReminder({
+        projectId: null,
+        assignee: devKey,
+        visibility: 'personal',
+        title: action.title,
+        dueDate: action.dueDate || '2026-12-23',
+      });
+      showToast('Kişisel hatırlatma kuruldu');
+    } else if (action.type === 'draft_to_shared_desk') {
+      await handleAddSharedDeskDoc(devKey, action.title, action.content || '');
+    }
+
+    setPersonalChats((prev) => ({
+      ...prev,
+      [devKey]: prev[devKey].map((m) =>
+        m.id === messageId
+          ? {
+              ...m,
+              actions: (m.actions ?? []).map((a) =>
+                a.id === action.id ? { ...a, applied: true } : a
+              ),
+            }
+          : m
+      ),
+    }));
+  };
+
+  const handleClearPersonalChat = async (devKey: DevKey) => {
+    if (!canAccessPersonalModule(currentDevSlot, devKey)) return;
+    setPersonalChats((prev) => ({ ...prev, [devKey]: [] }));
+    if (user) {
+      await authFetch('/api/assistant/personal-messages', { method: 'DELETE' }).catch(() => {});
+    }
+    showToast('Kişisel asistan sohbeti temizlendi');
   };
 
   const handleStartBlankDeskDiagram = async () => {
@@ -1598,6 +2497,362 @@ export default function App() {
     }));
   };
 
+  // ===== Live Team Presence & Shared Pomodoro Focus Sync (Server-Authoritative SSE) =====
+  useEffect(() => {
+    let cancelled = false;
+    let reconnectTimer: number | null = null;
+    let activeController: AbortController | null = null;
+    let retryDelay = 1200;
+
+    const connectStream = async () => {
+      if (cancelled) return;
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
+
+      try {
+        const headers: Record<string, string> = { Accept: 'text/event-stream' };
+        if (user) {
+          const token = getSessionToken();
+          if (token) {
+            headers.Authorization = `Bearer ${token}`;
+          }
+        }
+        const resp = await fetch(`/api/studio/stream?devKey=${currentDevSlot}`, {
+          headers,
+          credentials: 'include',
+          signal: controller.signal,
+        });
+        if (!resp.ok || !resp.body) {
+          throw new Error(`Stream status ${resp.status}`);
+        }
+        retryDelay = 1200;
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+
+        while (!cancelled) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split('\n\n');
+          buffer = frames.pop() ?? '';
+          for (const frame of frames) {
+            const dataLine = frame
+              .split('\n')
+              .find((l) => l.startsWith('data:'));
+            if (!dataLine) continue;
+            const rawJson = dataLine.slice(5).trim();
+            if (!rawJson) continue;
+            try {
+              const parsed = JSON.parse(rawJson) as StudioLiveState;
+              if (parsed?.presence && parsed?.focus) {
+                setStudioLive(parsed);
+              }
+            } catch {
+              // Ignore malformed SSE frame
+            }
+          }
+        }
+      } catch {
+        // Reconnect cleanly with backoff on transient drop
+      }
+
+      if (!cancelled) {
+        reconnectTimer = window.setTimeout(() => {
+          retryDelay = Math.min(12000, Math.round(retryDelay * 1.6));
+          void connectStream();
+        }, retryDelay);
+      }
+    };
+
+    void connectStream();
+
+    return () => {
+      cancelled = true;
+      activeController?.abort();
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+    };
+  }, [user, currentDevSlot]);
+
+  const handleUpdatePresence = React.useCallback(
+    async (patch: { status?: DevPresenceStatus; statusText?: string; activeZone?: string }) => {
+      setStudioLive((prev) => ({
+        ...prev,
+        presence: {
+          ...prev.presence,
+          [currentDevSlot]: {
+            ...prev.presence[currentDevSlot],
+            status: patch.status ?? prev.presence[currentDevSlot].status,
+            statusText:
+              patch.statusText !== undefined
+                ? patch.statusText.trim().slice(0, 80)
+                : prev.presence[currentDevSlot].statusText,
+            activeZone: patch.activeZone ?? prev.presence[currentDevSlot].activeZone,
+            online: true,
+            updatedAt: new Date().toISOString(),
+          },
+        },
+      }));
+      try {
+        const fetcher = user ? authFetch : fetch;
+        const resp = await fetcher('/api/studio/presence', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ devKey: currentDevSlot, ...patch }),
+        });
+        const data = (await resp.json().catch(() => ({}))) as { studio?: StudioLiveState };
+        if (resp.ok && data.studio) {
+          setStudioLive(data.studio);
+        }
+      } catch {
+        // Keep optimistic state; SSE reconnect will reconcile
+      }
+    },
+    [user, currentDevSlot]
+  );
+
+  const handleMutateFocus = React.useCallback(
+    async (
+      action: 'start' | 'pause' | 'reset' | 'switch' | 'complete',
+      mode?: FocusTimerMode
+    ) => {
+      if (action === 'complete') {
+        setCelebrationSeq((s) => s + 1);
+      }
+      try {
+        const fetcher = user ? authFetch : fetch;
+        const resp = await fetcher('/api/studio/focus', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ devKey: currentDevSlot, action, mode }),
+        });
+        const data = (await resp.json().catch(() => ({}))) as { studio?: StudioLiveState };
+        if (resp.ok && data.studio) {
+          setStudioLive(data.studio);
+        }
+      } catch {
+        // Non-blocking fallback
+      }
+    },
+    [user, currentDevSlot]
+  );
+
+  const openMeetingMode = (
+    projectId: number | null = null,
+    prefill?: { title?: string; transcript?: string; autoRun?: boolean }
+  ) => {
+    setMeetingInitialProjectId(projectId);
+    setMeetingPrefill({
+      title: prefill?.title ?? '',
+      transcript: prefill?.transcript ?? '',
+      autoRun: Boolean(prefill?.autoRun),
+    });
+    const currentStatus = studioLive.presence[currentDevSlot].status;
+    if (currentStatus !== 'meeting') {
+      prevStatusBeforeMeetingRef.current = currentStatus;
+      void handleUpdatePresence({ status: 'meeting', statusText: 'Ortak masa toplantısı' });
+    }
+    setMeetingModalOpen(true);
+  };
+
+  const closeMeetingMode = () => {
+    setMeetingModalOpen(false);
+    setMeetingPrefill({ title: '', transcript: '', autoRun: false });
+    if (prevStatusBeforeMeetingRef.current) {
+      const restore = prevStatusBeforeMeetingRef.current;
+      prevStatusBeforeMeetingRef.current = null;
+      void handleUpdatePresence({ status: restore, statusText: '' });
+    }
+  };
+
+  const handleLiveCallActiveChange = React.useCallback(
+    (active: boolean) => {
+      setIsInLiveCall(active);
+      if (active) {
+        void handleUpdatePresence({ status: 'meeting', statusText: 'Canlı iletişim odasında' });
+      } else {
+        void handleUpdatePresence({ status: 'available', statusText: '' });
+      }
+    },
+    [handleUpdatePresence]
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    const pollCallStatus = async () => {
+      try {
+        const res = await authFetch(`/api/call/status?devKey=${currentDevSlot}`);
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as { room?: { activeCount?: number } };
+        if (typeof data.room?.activeCount === 'number' && !cancelled) {
+          setLiveCallParticipantCount(data.room.activeCount);
+        }
+      } catch {
+        // Ignore transient status poll errors
+      }
+    };
+    void pollCallStatus();
+    const timer = window.setInterval(pollCallStatus, 12000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [currentDevSlot, isInLiveCall]);
+
+  const handleApplyMeetingExtraction = async (payload: MeetingApplyPayload) => {
+    const { extraction, projectId, authorDev, saveSummaryNote, summaryMarkdown, audioDataUrl, audioDurationSec } =
+      payload;
+    let createdCounts = { note: 0, decisions: 0, actions: 0, diagram: 0, project: 0 };
+
+    // 1. Optional new project creation (if loose meeting proposed one and user checked it)
+    let effectiveProjectId = projectId;
+    if (!effectiveProjectId && extraction.suggestedProject?.selected) {
+      const sp = extraction.suggestedProject;
+      await handleCreateProject({
+        title: sp.title,
+        summary: sp.summary || extraction.summary,
+        goal: sp.goal || `${sp.title} projesini hayata geçir.`,
+        status: 'planning',
+        priority: 'medium',
+        leadDev: sp.leadDev,
+        category: 'Toplantı Çıkarımı',
+        targetDate: getDefaultDueDateIso(21),
+        primaryPlanName: 'Ana Plan — Toplantı Taslağı',
+        primaryPlanRationale: 'Toplantı akıllı çıkarımından oluşturuldu.',
+        altPlanName: '',
+        altPlanRationale: '',
+      });
+      createdCounts.project = 1;
+    }
+
+    // 2. Save meeting summary note (with optional attached voice audio)
+    if (saveSummaryNote) {
+      await handleAddNote({
+        projectId: effectiveProjectId,
+        stageId: null,
+        authorDev,
+        scope: effectiveProjectId ? 'project' : 'shared',
+        title: extraction.meetingTitle,
+        content: summaryMarkdown,
+        audioDataUrl: audioDataUrl || '',
+        audioDurationSec: audioDurationSec || 0,
+        pinned: true,
+      });
+      createdCounts.note = 1;
+    }
+
+    // 3. Save selected decisions to Shared Memory (decisions layer)
+    const selectedDecisions = extraction.decisions.filter((d) => d.selected);
+    for (const dec of selectedDecisions) {
+      await handleAddMemory({
+        projectId: effectiveProjectId,
+        layer: 'decisions',
+        title: dec.title,
+        content: dec.detail || `${extraction.meetingTitle} toplantısında alındı.`,
+        pinned: false,
+      });
+      createdCounts.decisions += 1;
+    }
+
+    // 4. Save selected actions as Reminders or Project Stages
+    const selectedActions = extraction.actions.filter((a) => a.selected);
+    const todayIso = getDefaultDueDateIso(0);
+    for (const act of selectedActions) {
+      if (effectiveProjectId && act.kind === 'stage') {
+        await handleAddStage(effectiveProjectId, {
+          title: act.title,
+          description: `${extraction.meetingTitle} toplantısından çıkarılan iş adımı.`,
+          planId: null,
+          assignee: act.assignee,
+          startDate: todayIso,
+          endDate: act.dueDate >= todayIso ? act.dueDate : getDefaultDueDateIso(4),
+          acceptanceCriteria: '',
+          nextStep: '',
+        });
+      } else {
+        await handleAddReminder({
+          projectId: effectiveProjectId,
+          assignee: act.assignee,
+          visibility: 'shared',
+          title: act.title,
+          dueDate: act.dueDate,
+        });
+      }
+      createdCounts.actions += 1;
+    }
+
+    // 5. Save extracted diagram blueprint onto Canvas
+    if (extraction.diagram?.selected && extraction.diagram.nodes.length >= 2) {
+      const elements = buildAutoDiagramElements(
+        extraction.diagram.nodes,
+        extraction.diagram.edges
+      );
+      const viewState: CanvasViewState = {
+        offsetX: 60,
+        offsetY: 40,
+        zoom: 1,
+        gridSnap: true,
+        handDrawn: false,
+      };
+      if (user) {
+        const resp = await authFetch('/api/diagrams', {
+          method: 'POST',
+          body: JSON.stringify({
+            title: extraction.diagram.title,
+            description: extraction.diagram.summary,
+            projectId: effectiveProjectId,
+            visibility: 'shared',
+            elements,
+            viewState,
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (resp.ok && data.diagram) {
+          setWorkspace((prev) => ({ ...prev, diagrams: [data.diagram, ...prev.diagrams] }));
+          setActiveDiagramId(data.diagram.id);
+          createdCounts.diagram = 1;
+        }
+      } else {
+        const tempId = Date.now() + 99;
+        setWorkspace((prev) => ({
+          ...prev,
+          diagrams: [
+            {
+              id: tempId,
+              projectId: effectiveProjectId,
+              visibility: 'shared',
+              title: extraction.diagram!.title,
+              description: extraction.diagram!.summary,
+              elements,
+              viewState,
+              updatedAt: new Date().toISOString(),
+            },
+            ...prev.diagrams,
+          ],
+        }));
+        setActiveDiagramId(tempId);
+        createdCounts.diagram = 1;
+      }
+    }
+
+    const parts: string[] = [];
+    if (createdCounts.note) parts.push('özet not');
+    if (createdCounts.decisions) parts.push(`${createdCounts.decisions} karar`);
+    if (createdCounts.actions) parts.push(`${createdCounts.actions} aksiyon`);
+    if (createdCounts.diagram) parts.push('1 diyagram');
+    if (createdCounts.project) parts.push('1 proje');
+
+    logActivity({
+      entityType: 'desk',
+      projectId: effectiveProjectId,
+      action: 'created',
+      summary: extraction.meetingTitle,
+      detail: `Toplantı çıkarımı işlendi: ${parts.join(', ')}`,
+    });
+    showToast(`Toplantı işlendi: ${parts.join(', ')}`);
+  };
+
   const handleTogglePinMemory = async (id: number) => {
     const target = workspace.memories.find((m) => m.id === id);
     if (!target) return;
@@ -1663,7 +2918,8 @@ export default function App() {
     message: string,
     projectId: number | null,
     inputMode: 'text' | 'voice',
-    autoApplyActions: boolean
+    autoApplyActions: boolean,
+    attachments: AssistantAttachment[] = []
   ) => {
     if (!user) {
       throw new Error('Canlı yapay zeka yanıtları için lütfen Google hesabınızla giriş yapın.');
@@ -1676,6 +2932,7 @@ export default function App() {
         inputMode,
         modelId: workspace.settings.activeModelId,
         autoApplyActions,
+        attachments,
       }),
     });
     const data = await resp.json();
@@ -1778,21 +3035,78 @@ export default function App() {
     );
   };
 
-  const activeNavLabel = NAV_ITEMS.find((i) => i.key === activeNav)?.label ?? 'Genel Bakış';
+  const handleClearDemoData = async () => {
+    const resp = await authFetch('/api/workspace/clear-demo-data', {
+      method: 'POST',
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (resp.status === 409 && data?.workspace) {
+      setWorkspace(data.workspace as WorkspaceSnapshot);
+      showToast('Demo verileri zaten temizlendi.');
+      return;
+    }
+    if (!resp.ok) {
+      throw new Error(data?.error || 'Demo verileri temizlenemedi.');
+    }
+    const nextSnapshot = data.workspace as WorkspaceSnapshot;
+    setWorkspace(nextSnapshot);
+    setLastReadActivityTs(new Date().toISOString());
+    setSelectedProjectId(null);
+    setActiveDiagramId(null);
+    setPersonalChats({ dev1: [], dev2: [] });
+    try {
+      localStorage.removeItem(PERSONAL_CHATS_KEY);
+      localStorage.removeItem(PREVIEW_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    showToast('Tüm demo verileri kalıcı olarak temizlendi.');
+  };
+
+  const activeNavLabel =
+    activeModule === 'dev1'
+      ? `${workspace.settings.dev1Name} Modülü`
+      : activeModule === 'dev2'
+        ? `${workspace.settings.dev2Name} Modülü`
+        : NAV_ITEMS.find((i) => i.key === activeNav)?.label ?? 'Ofis & Ortak Masa';
+
+  const moduleEntries: Array<{
+    key: WorkspaceModule;
+    title: string;
+    subtitle: string;
+    icon: React.ComponentType<{ className?: string }>;
+    privateBadge?: boolean;
+  }> = [
+    {
+      key: 'shared',
+      title: 'Ortak Stüdyo',
+      subtitle: 'Ofis, Masa & Projeler',
+      icon: FolderKanban,
+    },
+    {
+      key: currentDevSlot,
+      title: currentDevName,
+      subtitle: personalAssistantEnabled
+        ? 'Kişisel Asistan · Aktif'
+        : 'Kişisel Asistan · Pasif',
+      icon: Bot,
+      privateBadge: true,
+    },
+  ];
 
   const SidebarContent = (
     <div className="flex h-full flex-col bg-[var(--surface)]">
-      <div className="flex h-[60px] items-center justify-between px-5 border-b border-[var(--line)]">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <span
-            className="w-3 h-3 bg-[var(--wood-dark)] shrink-0"
-            style={{ boxShadow: '4px 0 0 var(--wood)' }}
-            aria-hidden="true"
-          />
-          <span className="font-head text-[18px] font-bold tracking-[-0.02em] text-[var(--ink)] whitespace-nowrap shrink-0 ml-1">
-            Meridyen
-          </span>
-        </div>
+      <div className="flex h-[60px] items-center justify-between px-4 border-b border-[var(--line)]">
+        <NexusLogo size={30} showWordmark subtitle="STUDIO OS" />
+        <button
+          type="button"
+          aria-label="Sol menüyü gizle"
+          title="Sol menüyü gizle (⌘\)"
+          onClick={handleToggleSidebar}
+          className="hidden lg:inline-flex pro-icon-btn w-8 h-8"
+        >
+          <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
+        </button>
         <button
           type="button"
           aria-label="Menüyü kapat"
@@ -1803,69 +3117,223 @@ export default function App() {
         </button>
       </div>
 
-      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1" aria-label="Ana menü">
-        {NAV_ITEMS.map(({ key, label, icon: Icon }) => {
-          const isActive = activeNav === key;
+      {/* Private-isolated Module Switcher: Shared Studio + Active User's Own Personal Assistant ONLY */}
+      <div className="px-3 pt-3.5 pb-3 border-b border-[var(--line)] space-y-1.5" aria-label="Çalışma Modülleri">
+        <div className="px-2 text-[10px] font-mono uppercase tracking-wider text-[var(--muted)]">
+          Çalışma Modülleri
+        </div>
+        {moduleEntries.map(({ key, title, subtitle, icon: Icon, privateBadge }) => {
+          const selected = activeModule === key;
           return (
             <button
               key={key}
               type="button"
-              aria-current={isActive ? 'page' : undefined}
-              onClick={() => handleNavigate(key)}
-              className={`relative w-full flex items-center gap-3 rounded-[11px] px-3 py-2.5 text-[14px] transition-colors whitespace-nowrap shrink-0 ${
-                isActive
-                  ? 'bg-[var(--surface-2)] text-[var(--ink)] font-semibold'
-                  : 'text-[var(--muted)] font-medium hover:bg-[var(--surface-2)]/60 hover:text-[var(--ink)]'
+              aria-pressed={selected}
+              onClick={() => handleSelectModule(key)}
+              className={`w-full flex items-center gap-2.5 rounded-[12px] px-2.5 py-2 text-left transition-colors ${
+                selected
+                  ? 'bg-[var(--ink)] text-[var(--bg)] shadow-sm'
+                  : 'bg-[var(--bg)]/60 text-[var(--ink)] hover:bg-[var(--surface-2)] border border-[var(--line)]'
               }`}
             >
-              {isActive && (
-                <span
-                  className="absolute left-0 top-2.5 bottom-2.5 w-[3px] rounded-r bg-[var(--accent)]"
-                  aria-hidden="true"
-                />
-              )}
-              <Icon
-                className={`h-4 w-4 shrink-0 ${isActive ? 'text-[var(--accent)]' : ''}`}
-                aria-hidden="true"
-              />
-              <span className="truncate">{label}</span>
+              <div
+                className={`h-7 w-7 rounded-lg flex items-center justify-center shrink-0 ${
+                  selected ? 'bg-[var(--wood)] text-[#232840]' : 'bg-[var(--surface-2)] text-[var(--accent)]'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-bold truncate">{title}</span>
+                  {privateBadge && (
+                    <Lock
+                      className={`h-3 w-3 shrink-0 ${
+                        selected ? 'text-[var(--wood)]' : 'text-[var(--muted)]'
+                      }`}
+                      aria-label="Yalnızca size özel"
+                    />
+                  )}
+                </div>
+                <div
+                  className={`text-[10px] truncate ${
+                    selected ? 'text-[var(--bg)]/75' : 'text-[var(--muted)]'
+                  }`}
+                >
+                  {subtitle}
+                </div>
+              </div>
             </button>
           );
         })}
+      </div>
+
+      <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-1" aria-label="Ana menü">
+        {activeModule === 'shared' ? (
+          <>
+            {PRIMARY_NAV_ITEMS.map(({ key, label, icon: Icon }) => {
+              const isActive = activeNav === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  aria-current={isActive ? 'page' : undefined}
+                  onClick={() => handleNavigate(key)}
+                  className={`relative w-full flex items-center gap-3 rounded-[11px] px-3 py-2.5 text-[13.5px] transition-colors whitespace-nowrap shrink-0 ${
+                    isActive
+                      ? 'bg-[var(--surface-2)] text-[var(--ink)] font-semibold'
+                      : 'text-[var(--muted)] font-medium hover:bg-[var(--surface-2)]/60 hover:text-[var(--ink)]'
+                  }`}
+                >
+                  {isActive && (
+                    <span
+                      className="absolute left-0 top-2.5 bottom-2.5 w-[3px] rounded-r bg-[var(--accent)]"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <Icon
+                    className={`h-4 w-4 shrink-0 ${isActive ? 'text-[var(--accent)]' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{label}</span>
+                  {key === 'overview' && unreadDeskNoteCount > 0 && (
+                    <span
+                      className="ml-auto inline-flex items-center justify-center min-w-[18px] h-[18px] rounded-full bg-[var(--accent)] px-1 text-[10px] font-bold text-white tabular-nums leading-none"
+                      aria-label={`${unreadDeskNoteCount} okunmamış masa notu`}
+                    >
+                      {unreadDeskNoteCount}
+                    </span>
+                  )}
+                  {key === 'projects' && overdueTaskCount > 0 && (
+                    <span
+                      className="ml-auto inline-flex items-center justify-center min-w-[18px] h-[18px] rounded-full bg-[#c4493b]/15 px-1 text-[10px] font-bold text-[#9e3529] dark:bg-[#e47b6e]/20 dark:text-[#eb958a] tabular-nums leading-none"
+                      aria-label={`${overdueTaskCount} geciken görev`}
+                    >
+                      {overdueTaskCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+
+            <div className="pt-3 mt-2 border-t border-[var(--line)]">
+              <button
+                type="button"
+                aria-expanded={toolsMenuOpen}
+                onClick={() => setToolsMenuOpen((v) => !v)}
+                className="w-full flex items-center justify-between px-3 py-1.5 text-[10.5px] font-mono uppercase tracking-wider text-[var(--muted)] hover:text-[var(--ink)] transition-colors"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <span>Araçlar</span>
+                  {!toolsMenuOpen && (isInLiveCall || liveCallParticipantCount > 0) && (
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />
+                  )}
+                </span>
+                {toolsMenuOpen ? (
+                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </button>
+
+              {toolsMenuOpen && (
+                <div className="mt-1 space-y-0.5">
+                  {SECONDARY_NAV_ITEMS.map(({ key, label, icon: Icon }) => {
+                    const isActive = activeNav === key;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        aria-current={isActive ? 'page' : undefined}
+                        onClick={() => handleNavigate(key)}
+                        className={`relative w-full flex items-center gap-3 rounded-[10px] px-3 py-2 text-[13px] transition-colors whitespace-nowrap shrink-0 ${
+                          isActive
+                            ? 'bg-[var(--surface-2)] text-[var(--ink)] font-semibold'
+                            : 'text-[var(--muted)] font-medium hover:bg-[var(--surface-2)]/60 hover:text-[var(--ink)]'
+                        }`}
+                      >
+                        {isActive && (
+                          <span
+                            className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r bg-[var(--accent)]"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <Icon
+                          className={`h-4 w-4 shrink-0 ${isActive ? 'text-[var(--accent)]' : ''}`}
+                          aria-hidden="true"
+                        />
+                        <span className="truncate">{label}</span>
+                        {key === 'call' && (isInLiveCall || liveCallParticipantCount > 0) && (
+                          <span className="ml-auto inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-300">
+                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                            {Math.max(liveCallParticipantCount, isInLiveCall ? 1 : 0)}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </>
+        ) : (
+          <div className="rounded-2xl border border-[var(--line)] bg-[var(--bg)] p-3.5 space-y-2.5">
+            <div className="text-[11px] font-mono uppercase tracking-wider text-[var(--accent)]">
+              Bağımsız Kişisel Alan
+            </div>
+            <p className="text-xs text-[var(--muted)] leading-relaxed">
+              {activeModule === 'dev1' ? workspace.settings.dev1Name : workspace.settings.dev2Name} için özel LLM dijital asistan, kişisel notlar ve hatırlatma uyarısı bu modülde ayrı tutulur.
+            </p>
+            <button
+              type="button"
+              onClick={() => handleSelectModule('shared')}
+              className="w-full rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3 py-2 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-2)] transition-colors"
+            >
+              Ortak Ofise Geç
+            </button>
+          </div>
+        )}
       </nav>
 
       <div className="border-t border-[var(--line)] p-4 space-y-3">
         <PWAInstallButton compact />
 
-        {user ? (
+        {user && (
           <div className="flex items-center justify-between gap-2 pt-1">
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-[var(--ink)] truncate">
-                {user.displayName || user.email}
+            <button
+              type="button"
+              onClick={() => handleNavigate('settings')}
+              className="flex items-center gap-2.5 min-w-0 text-left hover:opacity-85 transition-opacity"
+              title="Profil ve güvenlik ayarları"
+            >
+              <AvatarImage
+                src={
+                  user.avatarUrl ||
+                  (currentDevSlot === 'dev2'
+                    ? workspace.settings.dev2AvatarUrl || AVATAR_DEV2
+                    : workspace.settings.dev1AvatarUrl || AVATAR_DEV1)
+                }
+                alt={user.displayName}
+                fallbackText={user.displayName}
+                sizeClass="h-8 w-8"
+              />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-[var(--ink)] truncate">
+                  {user.displayName}
+                </div>
+                <div className="text-[11px] font-mono text-[var(--muted)] truncate">
+                  @{user.username}
+                </div>
               </div>
-              <div className="text-[11px] text-[var(--muted)]">PostgreSQL Eşitli</div>
-            </div>
+            </button>
             <button
               type="button"
               aria-label="Çıkış yap"
+              title="Çıkış yap"
               onClick={handleSignOut}
-              className="pro-icon-btn w-8 h-8"
+              className="pro-icon-btn w-8 h-8 shrink-0"
             >
               <LogOut className="h-4 w-4" />
-            </button>
-          </div>
-        ) : (
-          <div className="space-y-2 pt-1">
-            <div className="text-[11px] text-[var(--muted)]">
-              Yerel önizleme · Bulut kaydı için giriş yapın
-            </div>
-            <button
-              type="button"
-              onClick={handleSignIn}
-              className="w-full pro-btn pro-btn-primary h-9 text-xs"
-            >
-              <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Google ile Giriş Yap</span>
             </button>
           </div>
         )}
@@ -1873,51 +3341,205 @@ export default function App() {
     </div>
   );
 
+  if (!authReady) {
+    return (
+      <div className="min-h-screen w-full bg-[var(--bg)] text-[var(--ink)] flex flex-col items-center justify-center gap-4 px-4">
+        <NexusLogo size={38} />
+        <p className="text-xs font-mono text-[var(--muted)]">Oturum kontrol ediliyor...</p>
+      </div>
+    );
+  }
+
+  const AppUpdatedBanner = updatedNotice ? (
+    <div
+      role="status"
+      aria-live="polite"
+      className="fixed top-[max(0.85rem,env(safe-area-inset-top,0px))] left-1/2 -translate-x-1/2 z-[120] max-w-[calc(100vw-2rem)] flex items-center gap-3 rounded-2xl border border-[var(--accent)]/50 bg-[var(--surface)]/95 backdrop-blur-md px-4 py-2.5 shadow-xl text-sm text-[var(--ink)]"
+    >
+      <Sparkles className="h-4 w-4 text-[var(--accent)] shrink-0" aria-hidden="true" />
+      <div className="min-w-0 leading-snug">
+        <span className="font-semibold">
+          {updatedNotice.reason === 'manual_reset'
+            ? 'Önbellek sıfırlandı ve uygulama yenilendi'
+            : 'Uygulama güncellendi'}
+        </span>
+        <span className="ml-2 font-mono text-xs text-[var(--accent)] tabular-nums">
+          v{updatedNotice.version}
+        </span>
+      </div>
+      <button
+        type="button"
+        onClick={dismissUpdatedNotice}
+        aria-label="Güncelleme bildirimini kapat"
+        className="ml-1 inline-flex h-6 w-6 items-center justify-center rounded-lg text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--ink)] shrink-0"
+      >
+        <X className="h-3.5 w-3.5" aria-hidden="true" />
+      </button>
+    </div>
+  ) : null;
+
+  const updateDialogElement = (
+    <AppUpdateDialog
+      update={pendingUpdate}
+      isUpdating={isUpdating}
+      onConfirm={() => {
+        void confirmUpdateAndReset();
+      }}
+    />
+  );
+
+  if (!user) {
+    return (
+      <>
+        {AppUpdatedBanner}
+        {updateDialogElement}
+        <LoginScreen onAuthenticated={handleLoginSuccess} />
+      </>
+    );
+  }
+
   return (
     <div className="min-h-screen flex bg-[var(--bg)] text-[var(--ink)]">
       <a href="#main-content" className="pro-skip">İçeriğe geç</a>
 
-      <aside className="hidden lg:block w-[248px] shrink-0 border-r border-[var(--line)] bg-[var(--surface)] sticky top-0 h-screen">
-        {SidebarContent}
-      </aside>
+      {!sidebarCollapsed && (
+        <aside className="hidden lg:block w-[248px] shrink-0 border-r border-[var(--line)] bg-[var(--surface)] sticky top-0 h-screen">
+          {SidebarContent}
+        </aside>
+      )}
 
       {mobileMenuOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div className="fixed inset-0 bg-[#161a2b]/50" onClick={() => setMobileMenuOpen(false)} />
-          <aside className="relative z-10 w-[264px] max-w-[85vw] bg-[var(--surface)] border-r border-[var(--line)] h-full">
+          <div
+            className="fixed inset-0 bg-[#161a2b]/50 backdrop-blur-[2px]"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+          <aside className="relative z-10 w-[272px] max-w-[85vw] bg-[var(--surface)] border-r border-[var(--line)] h-full pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] shadow-2xl">
             {SidebarContent}
           </aside>
         </div>
       )}
 
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="pro-header flex items-center justify-between gap-2 sm:gap-4 px-3 sm:px-6 lg:px-8">
+        {headerCollapsed && !(activeModule === 'shared' && activeNav === 'call') && (
           <div
-            className="pro-progress-bar"
-            style={{ transform: `scaleX(${scrollProgress})` }}
-            aria-hidden="true"
-          />
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+            className="fixed top-0 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1 rounded-b-[12px] border border-t-0 border-[var(--line)] bg-[var(--surface)]/95 backdrop-blur-sm px-2 py-1 shadow-sm"
+            role="toolbar"
+            aria-label="Arayüz çubuk kontrolleri"
+          >
             <button
               type="button"
-              aria-label="Navigasyon menüsünü aç"
-              onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden pro-icon-btn w-8 h-8 sm:w-9 sm:h-9 shrink-0"
+              onClick={handleToggleSidebar}
+              aria-label={sidebarCollapsed ? 'Sol menüyü göster' : 'Sol menüyü gizle'}
+              title={sidebarCollapsed ? 'Sol menüyü göster (⌘\\)' : 'Sol menüyü gizle (⌘\\)'}
+              className={`hidden lg:inline-flex items-center gap-1 rounded-[8px] px-2 py-1 text-[11px] font-medium transition-colors ${
+                !sidebarCollapsed
+                  ? 'bg-[var(--surface-2)] text-[var(--ink)]'
+                  : 'text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--ink)]'
+              }`}
             >
-              <Menu className="h-4 w-4 sm:h-5 sm:w-5" />
+              {sidebarCollapsed ? (
+                <PanelLeftOpen className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>Sol Menü</span>
             </button>
-            <div className="flex items-center gap-2 text-sm min-w-0">
-              <span className="font-medium text-[var(--muted)] hidden sm:inline whitespace-nowrap shrink-0">
-                Meridyen
-              </span>
-              <span className="text-[var(--accent)] hidden sm:inline" aria-hidden="true">/</span>
-              <span className="font-head font-bold text-[14px] sm:text-[15px] text-[var(--ink)] truncate whitespace-nowrap">
-                {activeNavLabel}
-              </span>
-            </div>
+            <button
+              type="button"
+              onClick={handleToggleHeader}
+              aria-label="Üst çubuğu göster"
+              title="Üst çubuğu göster"
+              className="inline-flex items-center gap-1 rounded-[8px] px-2 py-1 text-[11px] font-medium text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--ink)] transition-colors"
+            >
+              <PanelTopOpen className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Üst Çubuk</span>
+            </button>
+            {sidebarCollapsed && (
+              <button
+                type="button"
+                onClick={handleToggleCleanChrome}
+                aria-label="Tüm menüleri göster"
+                title="Tüm menüleri göster (Shift+F)"
+                className="hidden lg:inline-flex items-center gap-1 rounded-[8px] bg-[var(--ink)] text-[var(--bg)] px-2 py-1 text-[11px] font-semibold transition-colors"
+              >
+                <Minimize2 className="h-3 w-3" aria-hidden="true" />
+                <span>Normal</span>
+              </button>
+            )}
           </div>
+        )}
+
+        {!headerCollapsed && (
+          <header className="pro-header flex items-center justify-between gap-2 sm:gap-4 px-3 sm:px-6 lg:px-8">
+            <div
+              className="pro-progress-bar"
+              style={{ transform: `scaleX(${scrollProgress})` }}
+              aria-hidden="true"
+            />
+            <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+              <button
+                type="button"
+                aria-label="Navigasyon menüsünü aç"
+                onClick={() => setMobileMenuOpen(true)}
+                className="lg:hidden pro-icon-btn w-8 h-8 sm:w-9 sm:h-9 shrink-0"
+              >
+                <Menu className="h-4 w-4 sm:h-5 sm:w-5" />
+              </button>
+              {sidebarCollapsed && (
+                <button
+                  type="button"
+                  aria-label="Sol menüyü göster"
+                  title="Sol menüyü göster (⌘\)"
+                  onClick={handleToggleSidebar}
+                  className="hidden lg:inline-flex pro-icon-btn w-8 h-8 shrink-0"
+                >
+                  <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
+                </button>
+              )}
+              <div className="flex items-center gap-2 text-sm min-w-0">
+                <span className="font-head font-bold tracking-[0.04em] uppercase text-[var(--muted)] hidden sm:inline whitespace-nowrap shrink-0 text-[13px]">
+                  Nexus
+                </span>
+                <span className="text-[var(--accent)] hidden sm:inline" aria-hidden="true">/</span>
+                <span className="font-head font-bold text-[14px] sm:text-[15px] text-[var(--ink)] truncate whitespace-nowrap">
+                  {activeNavLabel}
+                </span>
+              </div>
+            </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+            <StudioPresenceFocusBar
+              studioLive={studioLive}
+              settings={workspace.settings}
+              currentDevSlot={currentDevSlot}
+              onUpdatePresence={(patch) => {
+                void handleUpdatePresence(patch);
+              }}
+              onMutateFocus={(action, mode) => {
+                void handleMutateFocus(action, mode);
+              }}
+              onAmbientChange={setActiveAmbientSound}
+            />
+            <button
+              type="button"
+              onClick={() => {
+                setActiveModule('shared');
+                handleNavigate('call');
+              }}
+              aria-label="Canlı toplantı odasını aç"
+              className={`relative inline-flex items-center justify-center gap-1.5 rounded-[10px] border w-8 h-8 sm:w-auto sm:h-9 sm:px-2.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                activeNav === 'call' || isInLiveCall
+                  ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                  : 'border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-emerald-500 hover:text-emerald-600'
+              }`}
+            >
+              <Video className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
+              <span className="hidden md:inline">Toplantı</span>
+              {(isInLiveCall || liveCallParticipantCount > 0) && (
+                <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />
+              )}
+            </button>
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}
@@ -1958,6 +3580,15 @@ export default function App() {
             </button>
             <button
               type="button"
+              aria-label="Üst çubuğu gizle"
+              title="Üst çubuğu gizle (Shift+F ile tam odak)"
+              onClick={handleToggleHeader}
+              className="pro-icon-btn w-8 h-8 sm:w-9 sm:h-9 hidden sm:inline-flex"
+            >
+              <PanelTopClose className="h-4 w-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
               onClick={() => setNewProjectOpen(true)}
               className="pro-village-btn !px-2.5 sm:!px-3.5 !h-8 sm:!h-[38px]"
             >
@@ -1967,17 +3598,21 @@ export default function App() {
             </button>
           </div>
         </header>
-
-        {!(activeNav === 'overview' && ((isDesktop && overviewMode === 'office3d') || (!isDesktop && forceMobile3D))) && (
-          <PixelBanner />
         )}
+
+        {!(
+          activeModule === 'shared' &&
+          ((activeNav === 'overview' && overviewMode === 'office3d') || activeNav === 'call')
+        ) && <PixelBanner />}
 
         <main
           id="main-content"
-          className={`flex-1 w-full mx-auto pb-24 lg:pb-8 ${
-            activeNav === 'overview' && ((isDesktop && overviewMode === 'office3d') || (!isDesktop && forceMobile3D))
-              ? 'px-3 py-4 sm:px-5 lg:px-6 max-w-[1440px]'
-              : 'px-4 py-6 sm:py-8 sm:px-7 lg:px-10 max-w-[1180px]'
+          className={`flex-1 w-full mx-auto ${
+            activeModule === 'shared' && activeNav === 'call'
+              ? `px-2.5 pt-2.5 pb-[calc(5.75rem+env(safe-area-inset-bottom,0px))] sm:px-4 lg:px-5 lg:pb-2.5 ${sidebarCollapsed ? 'max-w-none' : 'max-w-[1440px]'}`
+              : activeModule === 'shared' && activeNav === 'overview' && overviewMode === 'office3d'
+              ? `px-2.5 py-2.5 pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))] lg:pb-8 sm:px-5 lg:px-6 ${sidebarCollapsed ? 'max-w-none' : 'max-w-[1440px]'}`
+              : 'px-3.5 py-5 pb-[calc(6rem+env(safe-area-inset-bottom,0px))] lg:pb-8 sm:py-8 sm:px-7 lg:px-10 max-w-[1180px]'
           }`}
         >
           {apiError && (
@@ -1997,105 +3632,151 @@ export default function App() {
               </div>
               <div className="h-72 rounded-[18px] bg-[var(--surface-2)]" />
             </div>
+          ) : activeModule === currentDevSlot ? (
+            <PersonalModuleView
+              devKey={currentDevSlot}
+              isAuthenticated={Boolean(user)}
+              projects={workspace.projects}
+              notes={visibleNotes}
+              reminders={visibleReminders}
+              diagrams={workspace.diagrams}
+              memories={workspace.memories}
+              settings={workspace.settings}
+              messages={personalChats[currentDevSlot]}
+              assistantEnabled={personalAssistantEnabled}
+              onToggleAssistantEnabled={handleTogglePersonalAssistant}
+              onChangeVoice={(voice) => handleUpdateSettings({ activeVoice: voice })}
+              sharedDeskCount={
+                visibleNotes.filter((n) => n.projectId === null && n.scope !== 'personal').length +
+                workspace.diagrams.filter((d) => d.projectId === null).length
+              }
+              onSendMessage={handleSendPersonalAssistantMessage}
+              onClearHistory={handleClearPersonalChat}
+              onApplyAction={handleApplyPersonalAction}
+              onConvertResearchToProject={handleConvertResearchToProject}
+              onConvertResearchToDiagram={handleConvertResearchToDiagram}
+              onAddPersonalNote={(authorDev, title, content, audio) =>
+                handleAddNote({
+                  projectId: null,
+                  stageId: null,
+                  authorDev,
+                  scope: 'personal',
+                  title,
+                  content,
+                  audioDataUrl: audio?.audioDataUrl,
+                  audioDurationSec: audio?.audioDurationSec,
+                })
+              }
+              onUpdateNote={handleUpdateNote}
+              onDeleteNote={handleDeleteNote}
+              onAddPersonalReminder={handleAddReminder}
+              onToggleReminder={handleToggleReminderById}
+              onDeleteReminder={handleDeleteReminder}
+              onUpdateStageStatus={(stageId, projectId, status) =>
+                handleUpdateStage(stageId, projectId, { status }, 'Durum güncellendi')
+              }
+              onOpenProjectInShared={(projectId) => {
+                setSelectedProjectId(projectId);
+                setActiveModule('shared');
+                setActiveNav('projects');
+              }}
+              onBackToSharedOffice={() => {
+                setActiveModule('shared');
+                setActiveNav('overview');
+              }}
+            />
           ) : (
             <>
               {activeNav === 'overview' && (
                 <>
-                  {isDesktop ? (
-                    overviewMode === 'office3d' ? (
-                      <OfficeScene3D
-                        projects={workspace.projects}
-                        notes={workspace.notes}
-                        diagrams={workspace.diagrams}
-                        reminders={workspace.reminders}
-                        settings={workspace.settings}
-                        activeZone={activeOfficeZone}
-                        onSelectZone={(z) => setActiveOfficeZone(z)}
-                        onSwitchToClassic={() => setAndSaveOverviewMode('classic')}
-                      />
-                    ) : (
-                      <div className="space-y-6">
-                        <div className="flex items-center justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setActiveOfficeZone('todo_board')}
-                            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3.5 py-2 text-xs font-semibold text-[var(--ink-2)] hover:bg-[var(--surface-2)]"
-                          >
-                            <CheckSquare className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
-                            <span>To-Do Tahtası</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setAndSaveOverviewMode('office3d')}
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--ink)] text-[var(--bg)] px-3.5 py-2 text-xs font-semibold hover:opacity-90"
-                          >
-                            <Box className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>3D Ofis Görünümü</span>
-                          </button>
-                        </div>
-                        <OverviewView
-                          projects={workspace.projects}
-                          notes={workspace.notes}
-                          diagrams={workspace.diagrams}
-                          reminders={workspace.reminders}
-                          settings={workspace.settings}
-                          rescuingProjectId={rescuingProjectId}
-                          onNavigate={handleNavigate}
-                          onOpenProject={(id) => {
-                            setSelectedProjectId(id);
-                            setActiveNav('projects');
-                          }}
-                          onOpenDiagram={(id) => {
-                            setActiveDiagramId(id);
-                            setActiveNav('canvas');
-                          }}
-                          onNewProject={() => setNewProjectOpen(true)}
-                          onToggleReminder={handleToggleReminder}
-                          onDropQuickDeskNote={handleDropQuickDeskNote}
-                          onStartBlankDeskDiagram={handleStartBlankDeskDiagram}
-                          onPromoteNoteToProject={handlePromoteNoteToProject}
-                          onAttachNoteToProject={handleAttachNoteToProject}
-                          onDeleteNote={handleDeleteNote}
-                          onPromoteDiagramToProject={handlePromoteDiagramToProject}
-                          onAttachDiagramToProject={handleAttachDiagramToProject}
-                          onDeleteDiagram={handleDeleteDiagram}
-                          onRescueProject={handleRescueProject}
-                        />
-                      </div>
-                    )
-                  ) : forceMobile3D ? (
-                    <div className="space-y-3">
-                      <div className="flex justify-end">
+                  {overviewMode === 'office3d' ? (
+                    <OfficeScene3D
+                      projects={workspace.projects}
+                      notes={visibleNotes}
+                      diagrams={workspace.diagrams}
+                      reminders={visibleReminders}
+                      settings={workspace.settings}
+                      currentDevSlot={currentDevSlot}
+                      unreadDeskNoteCount={unreadDeskNoteCount}
+                      activeZone={activeOfficeZone}
+                      studioLive={studioLive}
+                      activeAmbientSound={activeAmbientSound}
+                      celebrationSeq={celebrationSeq}
+                      isMobile={!isDesktop}
+                      onSelectZone={(z) => setActiveOfficeZone(z)}
+                      onSwitchToClassic={() => setAndSaveOverviewMode('classic')}
+                      onOpenMeetingMode={() => {
+                        setActiveModule('shared');
+                        handleNavigate('call');
+                      }}
+                    />
+                  ) : isDesktop ? (
+                    <div className="space-y-6">
+                      <div className="flex items-center justify-end gap-2">
                         <button
                           type="button"
-                          onClick={() => setForceMobile3D(false)}
-                          className="rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)]"
+                          onClick={() => setActiveOfficeZone('todo_board')}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3.5 py-2 text-xs font-semibold text-[var(--ink-2)] hover:bg-[var(--surface-2)]"
                         >
-                          Mobil Görünüme Dön
+                          <CheckSquare className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+                          <span>To-Do Tahtası</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setAndSaveOverviewMode('office3d')}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--ink)] text-[var(--bg)] px-3.5 py-2 text-xs font-semibold hover:opacity-90"
+                        >
+                          <Box className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>3D Ofis Görünümü</span>
                         </button>
                       </div>
-                      <OfficeScene3D
+                      <OverviewView
                         projects={workspace.projects}
-                        notes={workspace.notes}
+                        notes={visibleNotes}
                         diagrams={workspace.diagrams}
-                        reminders={workspace.reminders}
+                        reminders={visibleReminders}
                         settings={workspace.settings}
-                        activeZone={activeOfficeZone}
-                        onSelectZone={(z) => setActiveOfficeZone(z)}
-                        onSwitchToClassic={() => setForceMobile3D(false)}
+                        rescuingProjectId={rescuingProjectId}
+                        onNavigate={handleNavigate}
+                        onOpenProject={(id) => {
+                          setSelectedProjectId(id);
+                          setActiveNav('projects');
+                        }}
+                        onOpenDiagram={(id) => {
+                          setActiveDiagramId(id);
+                          setActiveNav('canvas');
+                        }}
+                        onNewProject={() => setNewProjectOpen(true)}
+                        onToggleReminder={handleToggleReminder}
+                        onDropQuickDeskNote={handleDropQuickDeskNote}
+                        onStartBlankDeskDiagram={handleStartBlankDeskDiagram}
+                        onPromoteNoteToProject={handlePromoteNoteToProject}
+                        onAttachNoteToProject={handleAttachNoteToProject}
+                        onDeleteNote={handleDeleteNote}
+                        onPromoteDiagramToProject={handlePromoteDiagramToProject}
+                        onAttachDiagramToProject={handleAttachDiagramToProject}
+                        onDeleteDiagram={handleDeleteDiagram}
+                        onRescueProject={handleRescueProject}
                       />
                     </div>
                   ) : (
                     <MobileDeskView
                       projects={workspace.projects}
-                      notes={workspace.notes}
+                      notes={visibleNotes}
                       diagrams={workspace.diagrams}
-                      reminders={workspace.reminders}
+                      reminders={visibleReminders}
                       settings={workspace.settings}
+                      currentDevSlot={currentDevSlot}
+                      personalAssistantEnabled={personalAssistantEnabled}
                       onOpenZone={(z) => setActiveOfficeZone(z)}
+                      onOpenPersonalModule={(devKey) => handleSelectModule(devKey)}
                       onDropQuickDeskNote={handleDropQuickDeskNote}
                       onStartBlankDeskDiagram={handleStartBlankDeskDiagram}
-                      onSwitchTo3DOffice={() => setForceMobile3D(true)}
+                      onSwitchTo3DOffice={() => setAndSaveOverviewMode('office3d')}
+                      onToggleReminder={handleToggleReminderById}
+                      onUpdateStageStatus={(stageId, projectId, status) =>
+                        handleUpdateStage(stageId, projectId, { status }, 'Durum güncellendi')
+                      }
                     />
                   )}
                 </>
@@ -2103,8 +3784,10 @@ export default function App() {
 
               {activeNav === 'projects' && (
                 <ProjectsView
+                  isAuthenticated={Boolean(user)}
+                  currentDevSlot={currentDevSlot}
                   projects={workspace.projects}
-                  notes={workspace.notes}
+                  notes={visibleNotes}
                   settings={workspace.settings}
                   selectedProjectId={selectedProjectId}
                   rescuingProjectId={rescuingProjectId}
@@ -2134,37 +3817,16 @@ export default function App() {
                 />
               )}
 
-              {activeNav === 'panels' && (
-                <DeveloperPanelsView
-                  projects={workspace.projects}
-                  notes={workspace.notes}
-                  reminders={workspace.reminders}
-                  settings={workspace.settings}
-                  onAddPersonalNote={(authorDev, title, content) =>
-                    handleAddNote({
-                      projectId: null,
-                      stageId: null,
-                      authorDev,
-                      scope: 'personal',
-                      title,
-                      content,
-                    })
-                  }
-                  onToggleReminder={handleToggleReminder}
-                  onOpenProject={(id) => {
-                    setSelectedProjectId(id);
-                    setActiveNav('projects');
-                  }}
-                />
-              )}
-
               {activeNav === 'notes' && (
                 <NotesRemindersView
-                  notes={workspace.notes}
-                  reminders={workspace.reminders}
+                  isAuthenticated={Boolean(user)}
+                  currentDevSlot={currentDevSlot}
+                  notes={visibleNotes}
+                  reminders={visibleReminders}
                   projects={workspace.projects}
                   settings={workspace.settings}
                   onAddNote={handleAddNote}
+                  onUpdateNote={handleUpdateNote}
                   onTogglePinNote={handleTogglePinNote}
                   onDeleteNote={handleDeleteNote}
                   onAddReminder={handleAddReminder}
@@ -2201,19 +3863,41 @@ export default function App() {
                     setSelectedProjectId(projectId);
                     setActiveNav('projects');
                   }}
-                  onRequireSignIn={handleSignIn}
+                  onRequireSignIn={() => { void handleSignOut(); }}
+                />
+              )}
+
+              {activeNav === 'call' && (
+                <LiveCallRoomView
+                  isAuthenticated={Boolean(user)}
+                  currentDevSlot={currentDevSlot}
+                  settings={workspace.settings}
+                  projects={workspace.projects}
+                  personalNotes={visibleNotes}
+                  personalAssistantEnabled={personalAssistantEnabled}
+                  sidebarCollapsed={sidebarCollapsed}
+                  headerCollapsed={headerCollapsed}
+                  onToggleSidebar={handleToggleSidebar}
+                  onToggleHeader={handleToggleHeader}
+                  onToggleCleanChrome={handleToggleCleanChrome}
+                  onCallActiveChange={handleLiveCallActiveChange}
+                  onSaveNote={(payload) => handleAddNote(payload)}
+                  onAddReminder={(payload) => handleAddReminder(payload)}
+                  onOpenMeetingExtraction={(projectId, prefill) => openMeetingMode(projectId, prefill)}
+                  onToast={showToast}
                 />
               )}
 
               {activeNav === 'assistant' && (
                 <AssistantView
                   isAuthenticated={Boolean(user)}
+                  currentDevSlot={currentDevSlot}
                   messages={workspace.messages}
                   memories={workspace.memories}
                   projects={workspace.projects}
                   models={workspace.models}
                   settings={workspace.settings}
-                  onRequireSignIn={handleSignIn}
+                  onRequireSignIn={() => { void handleSignOut(); }}
                   onSendMessage={handleSendAssistantMessage}
                   onApplyAction={handleApplyAssistantAction}
                   onDismissAction={handleDismissAssistantAction}
@@ -2229,15 +3913,33 @@ export default function App() {
               {activeNav === 'settings' && (
                 <SettingsView
                   isAuthenticated={Boolean(user)}
+                  currentUser={user}
+                  currentDevSlot={currentDevSlot}
                   workspaceInfo={workspace.workspaceInfo}
                   settings={workspace.settings}
+                  personalAssistantEnabled={personalAssistantEnabled}
                   providers={workspace.providers}
                   models={workspace.models}
-                  onRequireSignIn={handleSignIn}
+                  onProfileUpdated={handleProfileUpdated}
+                  onSignOut={handleSignOut}
                   onUpdateSettings={handleUpdateSettings}
+                  onTogglePersonalAssistant={handleTogglePersonalAssistant}
                   onJoinWorkspace={handleJoinWorkspace}
                   onRegenerateInvite={handleRegenerateInvite}
                   onRenameWorkspace={handleRenameWorkspace}
+                  onClearDemoData={handleClearDemoData}
+                  appVersion={currentVersion}
+                  checkingUpdate={checkingUpdate}
+                  onCheckForUpdate={async () => {
+                    const status = await checkForUpdate(true);
+                    if (status === 'latest') {
+                      showToast(`Uygulama güncel · v${currentVersion}`);
+                    } else if (status === 'offline') {
+                      showToast('Çevrimdışı olduğu için güncelleme kontrol edilemedi.');
+                    }
+                    return status;
+                  }}
+                  onResetCache={forceResetCacheAndReload}
                   onAddProvider={handleAddProvider}
                   onDeleteProvider={handleDeleteProvider}
                   onAddModel={handleAddModel}
@@ -2248,28 +3950,38 @@ export default function App() {
           )}
         </main>
 
-        <footer className="mt-16 border-t border-[var(--line)] px-4 sm:px-7 lg:px-10 py-6 max-w-[1180px] w-full mx-auto flex flex-wrap items-center justify-between gap-4 text-[13.5px] text-[var(--muted)]">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-            <span>© 2026 Meridyen</span>
+        {!(activeModule === 'shared' && activeNav === 'call' && headerCollapsed) && (
+        <footer
+          className={`${
+            activeModule === 'shared' && activeNav === 'call'
+              ? 'mt-4 py-3.5 max-w-[1440px]'
+              : 'mt-10 sm:mt-16 py-5 sm:py-6 max-w-[1180px]'
+          } pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] lg:pb-6 border-t border-[var(--line)] px-4 sm:px-7 lg:px-10 w-full mx-auto flex flex-wrap items-center justify-between gap-3 sm:gap-4 text-[13px] sm:text-[13.5px] text-[var(--muted)]`}
+        >
+          <div className="flex flex-wrap items-center gap-x-3 sm:gap-x-4 gap-y-1">
+            <span className="font-head font-semibold tracking-wide text-[var(--ink-2)]">© 2026 NEXUS</span>
             <span aria-hidden="true">·</span>
-            <span className="font-hand text-[22px] text-[var(--accent)] leading-none" style={{ transform: 'rotate(-2deg)', display: 'inline-block' }}>
+            <span className="font-mono text-[11.5px] text-[var(--muted)] tabular-nums">v{currentVersion}</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-hand text-[20px] sm:text-[22px] text-[var(--accent)] leading-none" style={{ transform: 'rotate(-2deg)', display: 'inline-block' }}>
               birlikte üretiyoruz — {workspace.settings.dev1Name} &amp; {workspace.settings.dev2Name}
             </span>
           </div>
           <div className="flex items-center gap-3">
-            <span className="text-[12px]">Kısayollar: ⌘K · N · C · T · A · D</span>
+            <span className="hidden sm:inline text-[12px]">Kısayollar: ⌘K · ⌘\ · Shift+F · M · P · N · C · T · A · D</span>
             <button
               type="button"
               onClick={() =>
                 handleUpdateSettings({ theme: workspace.settings.theme === 'light' ? 'dark' : 'light' })
               }
-              className="pro-icon-btn w-8 h-8"
+              className="pro-icon-btn w-9 h-9 sm:w-8 sm:h-8"
               aria-label={workspace.settings.theme === 'light' ? 'Koyu temaya geç' : 'Açık temaya geç'}
             >
               {workspace.settings.theme === 'light' ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
             </button>
           </div>
         </footer>
+        )}
       </div>
 
       <NewProjectModal
@@ -2282,18 +3994,24 @@ export default function App() {
       <CommandPaletteModal
         open={paletteOpen}
         projects={workspace.projects}
-        notes={workspace.notes}
-        reminders={workspace.reminders}
+        notes={visibleNotes}
+        reminders={visibleReminders}
         diagrams={workspace.diagrams}
         memories={workspace.memories}
         theme={workspace.settings.theme}
         onClose={() => setPaletteOpen(false)}
-        onNavigate={handleNavigate}
+        onNavigate={(nav) => {
+          setActiveModule('shared');
+          handleNavigate(nav);
+        }}
+        onOpenPersonalModule={() => handleSelectModule(currentDevSlot)}
         onOpenProject={(projectId) => {
+          setActiveModule('shared');
           setSelectedProjectId(projectId);
           setActiveNav('projects');
         }}
         onOpenDiagram={(diagramId) => {
+          setActiveModule('shared');
           setActiveDiagramId(diagramId);
           setActiveNav('canvas');
         }}
@@ -2306,7 +4024,7 @@ export default function App() {
       <ActivityDrawer
         open={activityDrawerOpen}
         activities={activities}
-        reminders={workspace.reminders}
+        reminders={visibleReminders}
         projects={workspace.projects}
         unreadCount={unreadActivityCount}
         onClose={() => setActivityDrawerOpen(false)}
@@ -2320,26 +4038,33 @@ export default function App() {
 
       <OfficeZoneDrawer
         zone={activeOfficeZone}
+        isAuthenticated={Boolean(user)}
         projects={workspace.projects}
-        notes={workspace.notes}
+        notes={visibleNotes}
         diagrams={workspace.diagrams}
-        reminders={workspace.reminders}
+        reminders={visibleReminders}
         settings={workspace.settings}
+        currentDevSlot={currentDevSlot}
+        personalAssistantEnabled={personalAssistantEnabled}
         rescuingProjectId={rescuingProjectId}
         onClose={() => setActiveOfficeZone(null)}
         onNavigate={handleNavigate}
         onOpenProject={(projectId) => {
           setSelectedProjectId(projectId);
+          setActiveModule('shared');
           setActiveNav('projects');
         }}
         onOpenDiagram={(diagramId) => {
           setActiveDiagramId(diagramId);
+          setActiveModule('shared');
           setActiveNav('canvas');
         }}
         onNewProject={() => setNewProjectOpen(true)}
         onDropQuickDeskNote={handleDropQuickDeskNote}
+        onAddSharedDeskDoc={handleAddSharedDeskDoc}
+        onUpdateNote={handleUpdateNote}
         onStartBlankDeskDiagram={handleStartBlankDeskDiagram}
-        onAddPersonalNote={(authorDev, title, content) =>
+        onAddPersonalNote={(authorDev, title, content, audio) =>
           handleAddNote({
             projectId: null,
             stageId: null,
@@ -2347,12 +4072,17 @@ export default function App() {
             scope: 'personal',
             title,
             content,
+            audioDataUrl: audio?.audioDataUrl,
+            audioDurationSec: audio?.audioDurationSec,
           })
         }
+        onLeaveDeskNote={handleLeaveDeskNote}
+        onOpenPersonalModule={(devKey) => handleSelectModule(devKey)}
         onPromoteNoteToProject={handlePromoteNoteToProject}
         onAttachNoteToProject={handleAttachNoteToProject}
         onDeleteNote={handleDeleteNote}
         onPromoteDiagramToProject={handlePromoteDiagramToProject}
+        onAttachDiagramToProject={handleAttachDiagramToProject}
         onDeleteDiagram={handleDeleteDiagram}
         onUpdateStageStatus={(stageId, projectId, status) =>
           handleUpdateStage(stageId, projectId, { status }, `Durum güncellendi`)
@@ -2360,71 +4090,118 @@ export default function App() {
         onToggleReminder={handleToggleReminderById}
         onAddReminder={handleAddReminder}
         onRescueProject={handleRescueProject}
+        onOpenMeetingMode={() => {
+          setActiveOfficeZone(null);
+          setActiveModule('shared');
+          handleNavigate('call');
+        }}
+        onMarkDeskNotesRead={handleMarkDeskNotesRead}
       />
 
-      {/* Mobile-only fixed bottom tab bar (thumb zone ergonomics, <= 15% sticky height cap) */}
+      <MeetingModeModal
+        open={meetingModalOpen}
+        isAuthenticated={Boolean(user)}
+        projects={workspace.projects}
+        settings={workspace.settings}
+        currentDevSlot={currentDevSlot}
+        initialProjectId={meetingInitialProjectId}
+        initialTitle={meetingPrefill.title}
+        initialTranscript={meetingPrefill.transcript}
+        autoRunExtract={meetingPrefill.autoRun}
+        onClose={closeMeetingMode}
+        onApplyExtraction={handleApplyMeetingExtraction}
+      />
+
+      {/* Mobile-only fixed bottom tab bar (thumb zone ergonomics + safe-area inset) */}
       <nav
         aria-label="Mobil hızlı gezinme"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 grid grid-cols-5 items-center border-t border-[var(--line)] bg-[var(--surface)] px-1 shadow-[0_-4px_16px_rgba(35,40,64,0.06)]"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-[calc(4rem+env(safe-area-inset-bottom,0px))] pb-[env(safe-area-inset-bottom,0px)] grid grid-cols-5 items-stretch border-t border-[var(--line)] bg-[var(--surface)]/95 backdrop-blur-md px-1 shadow-[0_-4px_20px_rgba(35,40,64,0.08)]"
       >
-        <button
-          type="button"
-          onClick={() => {
-            setActiveOfficeZone(null);
-            handleNavigate('overview');
-          }}
-          className={`flex flex-col items-center justify-center min-h-[48px] gap-0.5 text-[10px] font-medium ${
-            activeNav === 'overview' && !activeOfficeZone ? 'text-[var(--accent)]' : 'text-[var(--muted)]'
-          }`}
-        >
-          <LayoutDashboard className="h-5 w-5" aria-hidden="true" />
-          <span>Masa</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setActiveOfficeZone(null);
-            handleNavigate('projects');
-          }}
-          className={`flex flex-col items-center justify-center min-h-[48px] gap-0.5 text-[10px] font-medium ${
-            activeNav === 'projects' ? 'text-[var(--accent)]' : 'text-[var(--muted)]'
-          }`}
-        >
-          <FolderKanban className="h-5 w-5" aria-hidden="true" />
-          <span>Projeler</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveOfficeZone('todo_board')}
-          className={`flex flex-col items-center justify-center min-h-[48px] gap-0.5 text-[10px] font-medium ${
-            activeOfficeZone === 'todo_board' ? 'text-[var(--accent)]' : 'text-[var(--muted)]'
-          }`}
-        >
-          <CheckSquare className="h-5 w-5" aria-hidden="true" />
-          <span>To-Do</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setActiveOfficeZone(null);
-            handleNavigate('timeline');
-          }}
-          className={`flex flex-col items-center justify-center min-h-[48px] gap-0.5 text-[10px] font-medium ${
-            activeNav === 'timeline' ? 'text-[var(--accent)]' : 'text-[var(--muted)]'
-          }`}
-        >
-          <CalendarRange className="h-5 w-5" aria-hidden="true" />
-          <span>Çizelge</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setMobileMenuOpen(true)}
-          className="flex flex-col items-center justify-center min-h-[48px] gap-0.5 text-[10px] font-medium text-[var(--muted)]"
-        >
-          <Menu className="h-5 w-5" aria-hidden="true" />
-          <span>Menü</span>
-        </button>
+        {[
+          {
+            key: 'overview',
+            label: 'Ortak',
+            icon: LayoutDashboard,
+            active: activeModule === 'shared' && activeNav === 'overview' && !activeOfficeZone,
+            onClick: () => {
+              setActiveOfficeZone(null);
+              handleNavigate('overview');
+            },
+          },
+          {
+            key: 'projects',
+            label: 'Projeler',
+            icon: FolderKanban,
+            active: activeModule === 'shared' && activeNav === 'projects',
+            onClick: () => {
+              setActiveOfficeZone(null);
+              handleNavigate('projects');
+            },
+          },
+          {
+            key: 'personal',
+            label: 'Asistanım',
+            icon: Bot,
+            active: activeModule === currentDevSlot,
+            onClick: () => handleSelectModule(currentDevSlot),
+          },
+          {
+            key: 'notes',
+            label: 'Notlar',
+            icon: NotebookPen,
+            active: activeModule === 'shared' && activeNav === 'notes',
+            onClick: () => {
+              setActiveOfficeZone(null);
+              handleNavigate('notes');
+            },
+          },
+          {
+            key: 'menu',
+            label: 'Menü',
+            icon: Menu,
+            active: mobileMenuOpen,
+            onClick: () => setMobileMenuOpen(true),
+          },
+        ].map(({ key, label, icon: Icon, active, onClick }) => (
+          <button
+            key={key}
+            type="button"
+            aria-current={active && key !== 'menu' ? 'page' : undefined}
+            onClick={onClick}
+            className={`relative flex flex-col items-center justify-center min-h-[48px] gap-1 text-[10.5px] tracking-tight transition-transform active:scale-[0.94] ${
+              active ? 'text-[var(--accent)] font-semibold' : 'text-[var(--muted)] font-medium'
+            }`}
+          >
+            {active && key !== 'menu' && (
+              <span
+                className="absolute top-0 left-1/2 -translate-x-1/2 h-[2.5px] w-7 rounded-b-full bg-[var(--accent)]"
+                aria-hidden="true"
+              />
+            )}
+            <Icon className="h-[21px] w-[21px]" aria-hidden="true" />
+            {key === 'overview' && unreadDeskNoteCount > 0 && (
+              <span
+                className="absolute top-1.5 right-[calc(50%-14px)] min-w-[16px] h-[16px] inline-flex items-center justify-center rounded-full bg-[var(--accent)] px-1 text-[9px] font-bold text-white tabular-nums leading-none"
+                aria-label={`${unreadDeskNoteCount} okunmamış masa notu`}
+              >
+                {unreadDeskNoteCount}
+              </span>
+            )}
+            {key === 'projects' && overdueTaskCount > 0 && (
+              <span
+                className="absolute top-1.5 right-[calc(50%-14px)] min-w-[16px] h-[16px] inline-flex items-center justify-center rounded-full bg-[#c4493b] dark:bg-[#e47b6e] px-1 text-[9px] font-bold text-white dark:text-[#161a2b] tabular-nums leading-none"
+                aria-label={`${overdueTaskCount} geciken görev`}
+              >
+                {overdueTaskCount}
+              </span>
+            )}
+            <span className="leading-none">{label}</span>
+          </button>
+        ))}
       </nav>
+
+      {AppUpdatedBanner}
+      {updateDialogElement}
 
       {toastMessage && isOnline && (
         <div role="status" aria-live="polite" className="pro-toast meridyen-pill-enter">

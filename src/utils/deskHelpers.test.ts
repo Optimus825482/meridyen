@@ -12,9 +12,9 @@ import {
 import type { DiagramRecord, NoteRecord, ProjectRecord, WorkspaceSettings } from '../types';
 
 const settings: WorkspaceSettings = {
-  dev1Name: 'Erkan',
+  dev1Name: 'Erkan Erdem',
   dev1Role: 'Backend',
-  dev2Name: 'Deniz',
+  dev2Name: 'Yiğit Avcı',
   dev2Role: 'Arayüz',
   activeModelId: 'gemini-helium',
   activeVoice: 'Kore',

@@ -23,6 +23,7 @@ import {
   STAGE_STATUS_LABELS,
   STATUS_LABELS,
   type AssigneeKey,
+  type DevKey,
   type NoteRecord,
   type PlanKind,
   type ProjectPlan,
@@ -54,8 +55,15 @@ import {
 } from '../utils/deskHelpers';
 import { useFlipReorder } from '../hooks/useFlipReorder';
 import { ConfirmDialog } from './ConfirmDialog';
+import { VoiceNotePlayer } from './VoiceNotePlayer';
+import { VoiceNoteRecorder } from './VoiceNoteRecorder';
+import { ProjectsPerformanceChart } from './ProjectsPerformanceChart';
+import { TaskRatesSummaryCard } from './TaskRatesSummaryCard';
+import { MyTasksBoard } from './MyTasksBoard';
 
 interface ProjectsViewProps {
+  isAuthenticated?: boolean;
+  currentDevSlot?: DevKey;
   projects: ProjectRecord[];
   notes: NoteRecord[];
   settings: WorkspaceSettings;
@@ -100,7 +108,16 @@ interface ProjectsViewProps {
   ) => void;
   onDeleteStage?: (stageId: number, projectId: number) => void;
   onReorderStages?: (projectId: number, orderedStageIds: number[]) => void;
-  onAddNote: (note: { projectId: number; stageId: number | null; scope: 'project'; title: string; content: string; authorDev: 'dev1' | 'dev2' }) => void;
+  onAddNote: (note: {
+    projectId: number;
+    stageId: number | null;
+    scope: 'project';
+    title: string;
+    content: string;
+    authorDev: 'dev1' | 'dev2';
+    audioDataUrl?: string;
+    audioDurationSec?: number;
+  }) => void;
   onUpdateNote?: (noteId: number, patch: { title?: string; content?: string }) => void;
   onDeleteNote?: (noteId: number) => void;
   onRescueProject?: (project: ProjectRecord) => void;
@@ -135,6 +152,8 @@ interface MiniBarDragState {
 }
 
 export const ProjectsView: React.FC<ProjectsViewProps> = ({
+  isAuthenticated = false,
+  currentDevSlot = 'dev1',
   projects,
   notes,
   settings,
@@ -160,6 +179,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   onJumpToDiagram,
   onJumpToTimeline,
 }) => {
+  const [sectionMode, setSectionMode] = useState<'projects' | 'tasks'>('projects');
   const [filterStatus, setFilterStatus] = useState<'all' | ProjectStatus>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [stageViewMode, setStageViewMode] = useState<'list' | 'board'>('list');
@@ -191,7 +211,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
 
   const [noteTitle, setNoteTitle] = useState('');
   const [noteContent, setNoteContent] = useState('');
-  const [noteAuthor, setNoteAuthor] = useState<'dev1' | 'dev2'>('dev1');
+  const [noteAuthor, setNoteAuthor] = useState<DevKey>(currentDevSlot);
 
   const [editingProject, setEditingProject] = useState(false);
   const [editProjTitle, setEditProjTitle] = useState('');
@@ -610,27 +630,86 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     onToast?.('Markdown dosyası indirildi');
   };
 
+  const overdueTaskCount = useMemo(() => {
+    const now = new Date();
+    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const todayMs = Date.parse(`${todayIso}T00:00:00Z`);
+    let count = 0;
+    for (const p of projects) {
+      for (const s of p.stages) {
+        if (s.status !== 'done' && s.endDate) {
+          const endMs = Date.parse(`${s.endDate.slice(0, 10)}T00:00:00Z`);
+          if (Number.isFinite(endMs) && endMs < todayMs) count += 1;
+        }
+      }
+    }
+    return count;
+  }, [projects]);
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between border-b border-[var(--line)] pb-5">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-[var(--ink)]">
-            Projeler &amp; Alternatif Planlar
+            {sectionMode === 'projects' ? 'Projeler & Alternatif Planlar' : 'Görevlerim & Geciken İşler'}
           </h1>
           <p className="mt-1 text-sm text-[var(--muted)]">
-            Her fikrin hedefini, ana ve alternatif planlarını, sürüklenebilir aşama kartlarını ve notlarını yönetin.
+            {sectionMode === 'projects'
+              ? 'Hedefleri, ana/alternatif planları, aşama kartlarını ve proje notlarını tek yerden yönetin.'
+              : 'Tüm projelerdeki size atanan, engelli ve geciken aşamaları tek listede takip edin.'}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onNewProject}
-          className="pro-btn pro-btn-primary self-start lg:self-auto"
-        >
-          <Plus className="h-4 w-4" aria-hidden="true" />
-          <span>Yeni Proje</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5 self-start lg:self-auto">
+          <div className="pro-segment" role="tablist" aria-label="Proje görünümü">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sectionMode === 'projects'}
+              onClick={() => setSectionMode('projects')}
+            >
+              Projeler
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sectionMode === 'tasks'}
+              onClick={() => setSectionMode('tasks')}
+              className="inline-flex items-center gap-1.5"
+            >
+              <span>Görevlerim</span>
+              {overdueTaskCount > 0 && (
+                <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] rounded-full bg-[#c4493b] dark:bg-[#e47b6e] px-1 text-[10px] font-bold text-white dark:text-[#161a2b] tabular-nums leading-none">
+                  {overdueTaskCount}
+                </span>
+              )}
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={onNewProject}
+            className="pro-btn pro-btn-primary"
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            <span>Yeni Proje</span>
+          </button>
+        </div>
       </div>
 
+      {sectionMode === 'tasks' ? (
+        <MyTasksBoard
+          projects={projects}
+          settings={settings}
+          currentDevSlot={currentDevSlot}
+          onOpenProject={(projectId) => {
+            onSelectProject(projectId);
+            setSectionMode('projects');
+          }}
+          onUpdateStageStatus={(stageId, projectId, status) =>
+            onUpdateStage(stageId, projectId, { status }, 'Görev durumu güncellendi')
+          }
+        />
+      ) : (
+        <>
       <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
         <div className="pro-segment w-fit flex-wrap" role="tablist" aria-label="Proje durum filtresi">
           {FILTER_OPTIONS.map((opt) => (
@@ -658,6 +737,15 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
           />
         </label>
       </div>
+
+      <TaskRatesSummaryCard projects={filtered} />
+
+      <ProjectsPerformanceChart
+        projects={filtered}
+        selectedProjectId={activeProject?.id ?? null}
+        onSelectProject={(projectId) => onSelectProject(projectId)}
+        collapsible
+      />
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <aside className="lg:col-span-4 pro-card divide-y divide-[var(--line)] overflow-hidden">
@@ -1623,37 +1711,57 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                   </button>
                 </div>
                 {showNoteForm && (
-                  <form onSubmit={handleNoteSubmit} className="meridyen-panel-enter border-b border-[var(--line)] bg-[var(--surface-2)]/40 p-5 space-y-3">
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      <input
-                        required
-                        value={noteTitle}
-                        onChange={(e) => setNoteTitle(e.target.value)}
-                        placeholder="Not başlığı"
-                        className="sm:col-span-2 rounded-lg border border-[var(--line)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--ink)]"
+                  <div className="meridyen-panel-enter border-b border-[var(--line)] bg-[var(--surface-2)]/40 p-5 space-y-3">
+                    <form onSubmit={handleNoteSubmit} className="space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <input
+                          required
+                          value={noteTitle}
+                          onChange={(e) => setNoteTitle(e.target.value)}
+                          placeholder="Not başlığı"
+                          className="sm:col-span-2 rounded-lg border border-[var(--line)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--ink)]"
+                        />
+                        <select
+                          aria-label="Yazar"
+                          value={noteAuthor}
+                          onChange={(e) => setNoteAuthor(e.target.value as 'dev1' | 'dev2')}
+                          className="rounded-lg border border-[var(--line)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--ink)]"
+                        >
+                          <option value="dev1">{settings.dev1Name}</option>
+                          <option value="dev2">{settings.dev2Name}</option>
+                        </select>
+                      </div>
+                      <textarea
+                        rows={3}
+                        value={noteContent}
+                        onChange={(e) => setNoteContent(e.target.value)}
+                        placeholder="Aklınıza gelen iyileştirme, karar veya kaldığınız nokta..."
+                        className="w-full rounded-lg border border-[var(--line)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--ink)]"
                       />
-                      <select
-                        aria-label="Yazar"
-                        value={noteAuthor}
-                        onChange={(e) => setNoteAuthor(e.target.value as 'dev1' | 'dev2')}
-                        className="rounded-lg border border-[var(--line)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--ink)]"
-                      >
-                        <option value="dev1">{settings.dev1Name}</option>
-                        <option value="dev2">{settings.dev2Name}</option>
-                      </select>
-                    </div>
-                    <textarea
-                      rows={3}
-                      value={noteContent}
-                      onChange={(e) => setNoteContent(e.target.value)}
-                      placeholder="Aklınıza gelen iyileştirme, karar veya kaldığınız nokta..."
-                      className="w-full rounded-lg border border-[var(--line)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--ink)]"
+                      <div className="flex justify-end gap-2">
+                        <button type="button" onClick={() => setShowNoteForm(false)} className="px-3 py-1.5 text-xs font-medium text-[var(--ink-2)]">İptal</button>
+                        <button type="submit" className="pro-btn pro-btn-primary h-8 px-4 text-xs">Notu Kaydet</button>
+                      </div>
+                    </form>
+                    <VoiceNoteRecorder
+                      compact
+                      triggerLabel="Projeye Sesli Not Kaydet"
+                      isAuthenticated={isAuthenticated}
+                      onSaveVoiceNote={(payload) => {
+                        onAddNote({
+                          projectId: activeProject.id,
+                          stageId: null,
+                          scope: 'project',
+                          authorDev: noteAuthor,
+                          title: payload.title,
+                          content: payload.content,
+                          audioDataUrl: payload.audioDataUrl,
+                          audioDurationSec: payload.audioDurationSec,
+                        });
+                        setShowNoteForm(false);
+                      }}
                     />
-                    <div className="flex justify-end gap-2">
-                      <button type="button" onClick={() => setShowNoteForm(false)} className="px-3 py-1.5 text-xs font-medium text-[var(--ink-2)]">İptal</button>
-                      <button type="submit" className="pro-btn pro-btn-primary h-8 px-4 text-xs">Notu Kaydet</button>
-                    </div>
-                  </form>
+                  </div>
                 )}
                 <div className="divide-y divide-[var(--line)]">
                   {projectNotes.length === 0 ? (
@@ -1726,7 +1834,25 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                                 )}
                               </div>
                             </div>
-                            <p className="mt-1.5 text-xs leading-relaxed text-[var(--muted)] whitespace-pre-line">{n.content}</p>
+                            {n.audioDataUrl && (
+                              <div className="mt-2">
+                                <VoiceNotePlayer
+                                  compact
+                                  audioDataUrl={n.audioDataUrl}
+                                  durationSec={n.audioDurationSec}
+                                  hasTranscript={Boolean(n.content.trim())}
+                                  isAuthenticated={isAuthenticated}
+                                  onTranscribed={
+                                    onUpdateNote
+                                      ? (transcript) => onUpdateNote(n.id, { content: transcript })
+                                      : undefined
+                                  }
+                                />
+                              </div>
+                            )}
+                            {n.content && (
+                              <p className="mt-1.5 text-xs leading-relaxed text-[var(--muted)] whitespace-pre-line">{n.content}</p>
+                            )}
                           </>
                         )}
                       </div>
@@ -1738,6 +1864,8 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
           )}
         </section>
       </div>
+        </>
+      )}
 
       <ConfirmDialog
         open={Boolean(confirmState)}

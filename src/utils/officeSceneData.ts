@@ -25,6 +25,13 @@ export interface CameraPreset {
   target: [number, number, number];
 }
 
+export function shortDeskLabel(fullName: string): string {
+  const trimmed = fullName.trim();
+  if (!trimmed) return 'MASA';
+  const firstWord = trimmed.split(/\s+/)[0] || trimmed;
+  return firstWord.slice(0, 12);
+}
+
 export const OFFICE_CAMERA_PRESETS: Record<OfficeHotspotId, CameraPreset> = {
   overview: {
     id: 'overview',
@@ -46,27 +53,27 @@ export const OFFICE_CAMERA_PRESETS: Record<OfficeHotspotId, CameraPreset> = {
   },
   dev2_desk: {
     id: 'dev2_desk',
-    label: 'Deniz',
+    label: 'Yiğit',
     position: [2.4, 3.2, 4.5],
     target: [4.6, 1.0, 0.3],
   },
   projects_board: {
     id: 'projects_board',
     label: 'Projeler',
-    position: [-3.9, 3.0, 0.7],
-    target: [-4.1, 2.75, -4.65],
+    position: [-4.1, 2.8, -0.65],
+    target: [-4.15, 2.75, -4.82],
   },
   timeline_board: {
     id: 'timeline_board',
     label: 'Çizelge',
-    position: [0, 2.95, 0.5],
-    target: [0, 2.75, -4.65],
+    position: [0, 2.8, -0.35],
+    target: [0, 2.75, -4.82],
   },
   todo_board: {
     id: 'todo_board',
     label: 'To-Do',
-    position: [3.9, 3.0, 0.7],
-    target: [4.1, 2.75, -4.65],
+    position: [4.1, 2.8, -0.65],
+    target: [4.15, 2.75, -4.82],
   },
 };
 

@@ -16,20 +16,94 @@ export type ProviderType =
   | 'local_ollama'
   | 'custom';
 
+export type WorkspaceModule = 'shared' | 'dev1' | 'dev2';
+
 export type NavSection =
   | 'overview'
   | 'projects'
-  | 'panels'
   | 'notes'
   | 'timeline'
   | 'canvas'
+  | 'call'
   | 'assistant'
   | 'settings';
 
-export interface WorkspaceMember {
-  userId: number;
+export interface PersonalAssistantAction {
+  id: string;
+  type: 'add_personal_note' | 'add_personal_reminder' | 'draft_to_shared_desk';
+  label: string;
+  title: string;
+  content?: string;
+  dueDate?: string;
+  applied?: boolean;
+}
+
+export type PersonalResearchMode = 'chat' | 'web_search' | 'deep_research';
+
+export interface WebSourceCitation {
+  title: string;
+  url: string;
+  domain: string;
+  snippet?: string;
+}
+
+export interface ResearchAngleSummary {
+  angle: string;
+  query: string;
+  sourceCount: number;
+}
+
+export type AssistantAttachmentKind = 'image' | 'pdf' | 'text';
+
+export interface AssistantAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  kind: AssistantAttachmentKind;
+  sizeBytes: number;
+  dataBase64?: string;
+  textContent?: string;
+}
+
+export interface PersonalAssistantMessage {
+  id: string;
+  devKey: DevKey;
+  role: 'user' | 'assistant';
+  content: string;
+  inputMode?: 'text' | 'voice';
+  researchMode?: PersonalResearchMode;
+  modelUsed?: string;
+  actions?: PersonalAssistantAction[];
+  sources?: WebSourceCitation[];
+  searchQueries?: string[];
+  researchAngles?: ResearchAngleSummary[];
+  attachments?: Array<{
+    id: string;
+    name: string;
+    mimeType: string;
+    kind: AssistantAttachmentKind;
+    sizeBytes: number;
+    previewDataUrl?: string;
+  }>;
+  createdAt: string;
+}
+
+export interface AuthUser {
+  id: number;
+  uid: string;
+  username: string;
   email: string;
   displayName: string;
+  devSlot: DevKey;
+  avatarUrl?: string;
+}
+
+export interface WorkspaceMember {
+  userId: number;
+  username?: string;
+  email: string;
+  displayName: string;
+  avatarUrl?: string;
   role: 'owner' | 'member';
   devSlot: DevKey;
 }
@@ -41,6 +115,7 @@ export interface WorkspaceInfo {
   myUserId: number;
   myDevSlot: DevKey;
   myRole: 'owner' | 'member';
+  demoDataCleared?: boolean;
   members: WorkspaceMember[];
 }
 
@@ -109,6 +184,8 @@ export interface NoteRecord {
   ownerId?: number;
   title: string;
   content: string;
+  audioDataUrl?: string;
+  audioDurationSec?: number;
   pinned: boolean;
   createdAt: string;
   updatedAt: string;
@@ -247,13 +324,16 @@ export interface AssistantMessage {
 export interface WorkspaceSettings {
   dev1Name: string;
   dev1Role: string;
+  dev1AvatarUrl?: string;
   dev2Name: string;
   dev2Role: string;
+  dev2AvatarUrl?: string;
   activeModelId: string;
   activeVoice: string;
   assistantPersona: string;
   autoSaveMemory: boolean;
   autoApplyActions?: boolean;
+  personalAssistantEnabled?: boolean;
   theme: 'light' | 'dark';
 }
 
@@ -286,6 +366,78 @@ export interface ActivityEntry {
   createdAt: string;
 }
 
+export type DevPresenceStatus = 'available' | 'focus' | 'meeting' | 'break';
+
+export interface DevPresenceRecord {
+  devKey: DevKey;
+  status: DevPresenceStatus;
+  statusText: string;
+  activeZone: string;
+  online: boolean;
+  updatedAt: string;
+}
+
+export type FocusTimerMode = 'focus_25' | 'deep_50' | 'short_break' | 'long_break';
+
+export interface FocusTimerState {
+  mode: FocusTimerMode;
+  running: boolean;
+  durationSec: number;
+  remainingSec: number;
+  startedAtMs: number | null;
+  startedBy: DevKey | null;
+  completedSessions: number;
+  updatedAt: string;
+}
+
+export interface StudioLiveState {
+  presence: Record<DevKey, DevPresenceRecord>;
+  focus: FocusTimerState;
+}
+
+export interface ExtractedMeetingDecision {
+  id: string;
+  title: string;
+  detail: string;
+  selected: boolean;
+}
+
+export interface ExtractedMeetingAction {
+  id: string;
+  title: string;
+  assignee: AssigneeKey;
+  dueDate: string;
+  kind: 'reminder' | 'stage';
+  selected: boolean;
+}
+
+export interface ExtractedMeetingDiagram {
+  title: string;
+  summary: string;
+  nodes: Array<{ id: string; label: string; kind: 'start' | 'process' | 'decision' | 'note' | 'end' }>;
+  edges: Array<{ from: string; to: string }>;
+  selected: boolean;
+}
+
+export interface ExtractedMeetingProject {
+  title: string;
+  summary: string;
+  goal: string;
+  leadDev: AssigneeKey;
+  selected: boolean;
+}
+
+export interface MeetingExtractionResult {
+  meetingTitle: string;
+  summary: string;
+  keyTakeaways: string[];
+  decisions: ExtractedMeetingDecision[];
+  actions: ExtractedMeetingAction[];
+  diagram: ExtractedMeetingDiagram | null;
+  suggestedProject: ExtractedMeetingProject | null;
+  modelUsed?: string;
+}
+
 export interface RescuePlanDraft {
   planName: string;
   rationale: string;
@@ -301,6 +453,99 @@ export interface RescuePlanDraft {
   }>;
 }
 
+export type CallAiRole = 'shared' | 'personal';
+
+export interface CallAiParticipantConfig {
+  id: string;
+  role: CallAiRole;
+  name: string;
+  ownerDevKey: DevKey | null;
+  included: boolean;
+  noteTakingEnabled: boolean;
+  privacyScope: 'room' | 'private';
+}
+
+export interface CallParticipant {
+  peerId: string;
+  devKey: DevKey;
+  displayName: string;
+  micOn: boolean;
+  camOn: boolean;
+  screenOn: boolean;
+  cameraStreamId: string;
+  screenStreamId: string;
+  personalAiActive: boolean;
+  personalAiTakingNotes: boolean;
+  joinedAt: string;
+}
+
+export interface CallChatMessage {
+  id: string;
+  senderId: string;
+  senderName: string;
+  senderType: 'human' | 'ai_shared' | 'ai_personal' | 'system';
+  visibility: 'room' | 'private';
+  ownerDevKey?: DevKey | null;
+  text: string;
+  createdAt: string;
+}
+
+export interface CallTranscriptEntry {
+  id: string;
+  speakerDevKey: DevKey | 'system';
+  speakerName: string;
+  text: string;
+  createdAt: string;
+}
+
+export interface CallAiNoteItem {
+  id: string;
+  aiId: string;
+  aiName: string;
+  aiRole: CallAiRole;
+  ownerDevKey: DevKey | null;
+  privacyScope: 'room' | 'private';
+  title: string;
+  summary: string;
+  bullets: string[];
+  decisions: string[];
+  actions: Array<{
+    title: string;
+    assignee: AssigneeKey;
+    dueDate: string;
+  }>;
+  createdAt: string;
+}
+
+export type CallAnnotationTool = 'pen' | 'arrow' | 'box' | 'highlight';
+
+export interface CallAnnotationPoint {
+  x: number;
+  y: number;
+}
+
+export interface CallAnnotationStroke {
+  id: string;
+  authorDevKey: DevKey;
+  authorName: string;
+  tool: CallAnnotationTool;
+  color: string;
+  strokeWidth: number;
+  points: CallAnnotationPoint[];
+  createdAt: string;
+}
+
+export interface CallRoomSnapshot {
+  roomKey: string;
+  startedAt: string | null;
+  participants: CallParticipant[];
+  sharedAi: CallAiParticipantConfig;
+  messages: CallChatMessage[];
+  transcript: CallTranscriptEntry[];
+  aiNotes: CallAiNoteItem[];
+  annotations?: CallAnnotationStroke[];
+}
+
 export interface WorkspaceSnapshot {
   workspaceInfo?: WorkspaceInfo;
   projects: ProjectRecord[];
@@ -311,12 +556,13 @@ export interface WorkspaceSnapshot {
   models: ModelRecord[];
   memories: MemoryEntry[];
   messages: AssistantMessage[];
+  personalMessages?: PersonalAssistantMessage[];
   activities?: ActivityEntry[];
   settings: WorkspaceSettings;
 }
 
-export const AVATAR_DEV1 = '/src/assets/images/avatar_dev_erkan_1797739366644.jpg';
-export const AVATAR_DEV2 = '/src/assets/images/avatar_dev_deniz_1797739366133.jpg';
+export const AVATAR_DEV1 = '/assets/aistudio/image_210da8ee.png';
+export const AVATAR_DEV2 = '/assets/aistudio/image_a5360348.png';
 export const AVATAR_ASSISTANT = '/src/assets/images/avatar_meridyen_ai_1797739365006.jpg';
 
 export const STATUS_LABELS: Record<ProjectStatus, string> = {

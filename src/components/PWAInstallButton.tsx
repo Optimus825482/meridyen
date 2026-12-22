@@ -56,7 +56,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact = fa
           <div className="pro-card w-full max-w-md p-6">
             <div className="flex items-start justify-between gap-4">
               <h3 id="pwa-guide-title" className="font-head font-bold text-lg text-[var(--ink)]">
-                Meridyen’i Cihazınıza Yükleyin
+                Nexus’u Cihazınıza Yükleyin
               </h3>
               <button
                 type="button"

@@ -65,13 +65,21 @@
     background-color: var(--bg);
     color: var(--ink);
     scroll-behavior: smooth;
+    overflow-x: clip;
+    -webkit-tap-highlight-color: transparent;
   }
 
   body {
     background-color: var(--bg);
     color: var(--ink);
-    min-height: 100vh;
+    min-height: 100dvh;
+    overflow-x: clip;
+    overscroll-behavior-y: none;
     transition: background-color 0.22s var(--ease), color 0.22s var(--ease);
+  }
+
+  button, a, [role="button"], select {
+    touch-action: manipulation;
   }
 
   h1, h2, h3, .font-display, .font-head {
@@ -108,6 +116,14 @@
   input::placeholder, textarea::placeholder {
     color: var(--muted);
     opacity: 0.72;
+  }
+
+  @media (max-width: 639px) {
+    input:not([type="checkbox"]):not([type="radio"]),
+    select,
+    textarea {
+      font-size: 16px;
+    }
   }
 
   :focus-visible {
@@ -154,10 +170,19 @@
   position: sticky;
   top: 0;
   z-index: 30;
-  height: 60px;
-  background: color-mix(in srgb, var(--bg) 90%, transparent);
-  backdrop-filter: saturate(140%) blur(10px);
+  min-height: 54px;
+  height: calc(54px + env(safe-area-inset-top, 0px));
+  padding-top: env(safe-area-inset-top, 0px);
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  backdrop-filter: saturate(140%) blur(12px);
   border-bottom: 1px solid var(--line);
+}
+
+@media (min-width: 640px) {
+  .pro-header {
+    height: 60px;
+    padding-top: 0;
+  }
 }
 
 .pro-progress-bar {
@@ -480,17 +505,36 @@
 
 .pro-toast {
   position: fixed;
-  bottom: 24px;
+  bottom: calc(76px + env(safe-area-inset-bottom, 0px));
   left: 50%;
   transform: translateX(-50%);
   z-index: 60;
+  max-width: calc(100vw - 24px);
   background: var(--ink);
   color: var(--bg);
-  border-radius: 10px;
-  padding: 9px 16px;
-  font-size: 13.5px;
+  border-radius: 12px;
+  padding: 10px 16px;
+  font-size: 13px;
   font-weight: 600;
-  box-shadow: var(--shadow);
+  text-align: center;
+  box-shadow: var(--shadow-hover);
+}
+
+@media (min-width: 1024px) {
+  .pro-toast {
+    bottom: 24px;
+    font-size: 13.5px;
+    padding: 9px 16px;
+  }
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 /* ===== Pixel-Art Banner Strip ===== */

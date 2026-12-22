@@ -2,6 +2,7 @@ import {
   STAGE_STATUS_LABELS,
   STATUS_LABELS,
   type ActivityEntry,
+  type DevKey,
   type DiagramRecord,
   type NoteRecord,
   type ProjectRecord,
@@ -66,6 +67,23 @@ export function deleteChecklistItem(
   return (items ?? []).filter((item) => item.id !== id);
 }
 
+export function formatDeskNoteTitle(targetDev: DevKey, title: string): string {
+  return `[MASA:${targetDev}] ${title.trim()}`;
+}
+
+export function parseDeskNote(
+  note: Pick<NoteRecord, 'projectId' | 'scope' | 'title'>
+): { targetDev: DevKey; displayTitle: string } | null {
+  if (note.projectId !== null || note.scope === 'personal') return null;
+  if (note.title.startsWith('[MASA:dev1] ')) {
+    return { targetDev: 'dev1', displayTitle: note.title.slice('[MASA:dev1] '.length) };
+  }
+  if (note.title.startsWith('[MASA:dev2] ')) {
+    return { targetDev: 'dev2', displayTitle: note.title.slice('[MASA:dev2] '.length) };
+  }
+  return null;
+}
+
 /**
  * Identifies loose notes, unlinked diagrams, ideas, and stalled projects
  * currently sitting on the shared studio desk awaiting triage or promotion.
@@ -76,7 +94,9 @@ export function computeDeskSummary(
   projects: ProjectRecord[],
   referenceDateIso: string
 ): DeskSummary {
-  const looseNotes = notes.filter((n) => n.projectId === null && n.scope !== 'personal');
+  const looseNotes = notes.filter(
+    (n) => n.projectId === null && n.scope !== 'personal' && !parseDeskNote(n)
+  );
   const looseDiagrams = diagrams.filter((d) => d.projectId === null);
   const stalledIds = new Set(detectStalledProjects(projects, referenceDateIso, 7).map((s) => s.projectId));
   const stalledProjects = projects.filter((p) => stalledIds.has(p.id) && p.status !== 'idea');
