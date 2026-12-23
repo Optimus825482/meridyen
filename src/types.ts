@@ -25,6 +25,7 @@ export type NavSection =
   | 'timeline'
   | 'canvas'
   | 'call'
+  | 'google'
   | 'assistant'
   | 'settings';
 
@@ -111,7 +112,6 @@ export interface WorkspaceMember {
 export interface WorkspaceInfo {
   id: number;
   name: string;
-  inviteCode: string;
   myUserId: number;
   myDevSlot: DevKey;
   myRole: 'owner' | 'member';
@@ -321,13 +321,22 @@ export interface AssistantMessage {
   createdAt: string;
 }
 
+export interface PersonalAssistantProfile {
+  name: string;
+  role: string;
+  soul: string;
+  voice: string;
+}
+
 export interface WorkspaceSettings {
   dev1Name: string;
   dev1Role: string;
   dev1AvatarUrl?: string;
+  dev1Assistant?: PersonalAssistantProfile;
   dev2Name: string;
   dev2Role: string;
   dev2AvatarUrl?: string;
+  dev2Assistant?: PersonalAssistantProfile;
   activeModelId: string;
   activeVoice: string;
   assistantPersona: string;
@@ -390,9 +399,25 @@ export interface FocusTimerState {
   updatedAt: string;
 }
 
+export type DirectCallMode = 'audio' | 'video';
+export type DirectCallStatus = 'ringing' | 'accepted' | 'rejected' | 'cancelled' | 'missed';
+
+export interface DirectCallInvite {
+  callId: string;
+  mode: DirectCallMode;
+  fromDevKey: DevKey;
+  fromName: string;
+  toDevKey: DevKey;
+  toName: string;
+  status: DirectCallStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface StudioLiveState {
   presence: Record<DevKey, DevPresenceRecord>;
   focus: FocusTimerState;
+  activeCall?: DirectCallInvite | null;
 }
 
 export interface ExtractedMeetingDecision {
@@ -486,6 +511,7 @@ export interface CallChatMessage {
   senderType: 'human' | 'ai_shared' | 'ai_personal' | 'system';
   visibility: 'room' | 'private';
   ownerDevKey?: DevKey | null;
+  voice?: string;
   text: string;
   createdAt: string;
 }
@@ -535,6 +561,26 @@ export interface CallAnnotationStroke {
   createdAt: string;
 }
 
+export interface CallSharedBoardState {
+  open: boolean;
+  diagramId: number | null;
+  title: string;
+  elements: CanvasElement[];
+  version: number;
+  updatedByPeerId: string | null;
+  updatedByName: string;
+  updatedAt: string;
+}
+
+export interface CallBoardCursor {
+  peerId: string;
+  devKey: DevKey;
+  displayName: string;
+  x: number;
+  y: number;
+  updatedAt: number;
+}
+
 export interface CallRoomSnapshot {
   roomKey: string;
   startedAt: string | null;
@@ -544,6 +590,7 @@ export interface CallRoomSnapshot {
   transcript: CallTranscriptEntry[];
   aiNotes: CallAiNoteItem[];
   annotations?: CallAnnotationStroke[];
+  sharedBoard?: CallSharedBoardState;
 }
 
 export interface WorkspaceSnapshot {

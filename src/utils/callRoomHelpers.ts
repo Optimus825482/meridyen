@@ -6,6 +6,7 @@ import type {
   CallChatMessage,
   CallParticipant,
   CallRoomSnapshot,
+  CallSharedBoardState,
   CallTranscriptEntry,
   DevKey,
 } from '../types';
@@ -47,6 +48,19 @@ export function createDefaultPersonalAiConfig(
   };
 }
 
+export function createEmptySharedBoardState(): CallSharedBoardState {
+  return {
+    open: false,
+    diagramId: null,
+    title: 'Ortak Toplantı Diyagramı',
+    elements: [],
+    version: 0,
+    updatedByPeerId: null,
+    updatedByName: '',
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 export function createEmptyCallRoomSnapshot(roomKey: string): CallRoomSnapshot {
   return {
     roomKey,
@@ -57,6 +71,7 @@ export function createEmptyCallRoomSnapshot(roomKey: string): CallRoomSnapshot {
     transcript: [],
     aiNotes: [],
     annotations: [],
+    sharedBoard: createEmptySharedBoardState(),
   };
 }
 

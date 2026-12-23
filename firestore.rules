@@ -1,0 +1,652 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Shared Primitives ----------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        request.auth.token.firebase.sign_in_provider == 'password'
+      );
+    }
+
+    function isStudioUser() {
+      return isVerified() &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() in [
+          'erkanerdem8254@gmail.com',
+          'erkan@neksus.studio',
+          'erkan@nexus.studio',
+          'yigit@neksus.studio',
+          'yigit@nexus.studio'
+        ];
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(uid) {
+      return isStudioUser() && request.auth.uid == uid;
+    }
+
+    function isWorkspaceMember(workspaceId) {
+      return isStudioUser() &&
+        workspaceId == 'meridyen-main' &&
+        exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid));
+    }
+
+    function isWorkspaceOwner(workspaceId) {
+      return isStudioUser() &&
+        workspaceId == 'meridyen-main' &&
+        get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerUid == request.auth.uid;
+    }
+
+    function isOptionalNumberOrNull(data, key) {
+      return !(key in data) || data[key] == null || data[key] is number;
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalBoundedList(data, key, maxLen) {
+      return !(key in data) || (data[key] is list && data[key].size() <= maxLen);
+    }
+
+    // ---------- Entity Validation Blueprints ----------
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'numericId', 'email', 'displayName', 'devSlot', 'workspaceId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'numericId', 'email', 'displayName', 'devSlot', 'workspaceId', 'avatarUrl', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == request.auth.uid && isValidId(data.uid)
+        && data.numericId is number && data.numericId > 0
+        && data.email is string && data.email.size() <= 320
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.devSlot in ['dev1', 'dev2']
+        && data.workspaceId is string && data.workspaceId.size() <= 128
+        && isOptionalString(data, 'avatarUrl', 200000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspace(data) {
+      return data.keys().hasAll(['id', 'name', 'ownerUid', 'demoDataCleared', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'ownerUid', 'demoDataCleared', 'createdAt', 'updatedAt'])
+        && data.id is number && data.id > 0
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.ownerUid is string && isValidId(data.ownerUid)
+        && data.demoDataCleared is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMember(data) {
+      return data.keys().hasAll(['uid', 'userId', 'displayName', 'role', 'devSlot', 'joinedAt'])
+        && data.keys().hasOnly(['uid', 'userId', 'displayName', 'avatarUrl', 'role', 'devSlot', 'joinedAt'])
+        && data.uid is string && isValidId(data.uid)
+        && data.userId is number && data.userId > 0
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && isOptionalString(data, 'avatarUrl', 200000)
+        && data.role in ['owner', 'member']
+        && data.devSlot in ['dev1', 'dev2']
+        && data.joinedAt is timestamp;
+    }
+
+    function isValidAssistantProfile(profile) {
+      return profile is map
+        && profile.keys().hasAll(['name', 'role', 'soul', 'voice'])
+        && profile.keys().hasOnly(['name', 'role', 'soul', 'voice'])
+        && profile.name is string && profile.name.size() >= 1 && profile.name.size() <= 60
+        && profile.role is string && profile.role.size() <= 120
+        && profile.soul is string && profile.soul.size() <= 3000
+        && profile.voice in ['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr', 'Aoede', 'Orus', 'Leda', 'Callirrhoe', 'Autonoe', 'Enceladus', 'Iapetus', 'Umbriel', 'Algieba', 'Despina', 'Erinome', 'Algenib', 'Rasalgethi', 'Laomedeia', 'Achernar', 'Alnilam', 'Schedar', 'Gacrux', 'Pulcherrima', 'Achird', 'Zubenelgenubi', 'Vindemiatrix', 'Sadachbia', 'Sadaltager', 'Sulafat'];
+    }
+
+    function isOptionalAssistantProfile(data, key) {
+      return !(key in data) || isValidAssistantProfile(data[key]);
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll(['ownerUid', 'dev1Name', 'dev1Role', 'dev2Name', 'dev2Role', 'activeModelId', 'activeVoice', 'assistantPersona', 'autoSaveMemory', 'autoApplyActions', 'personalAssistantEnabled', 'theme', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'dev1Name', 'dev1Role', 'dev1AvatarUrl', 'dev1Assistant', 'dev2Name', 'dev2Role', 'dev2AvatarUrl', 'dev2Assistant', 'activeModelId', 'activeVoice', 'assistantPersona', 'autoSaveMemory', 'autoApplyActions', 'personalAssistantEnabled', 'theme', 'updatedAt'])
+        && data.ownerUid is string && isValidId(data.ownerUid)
+        && data.dev1Name is string && data.dev1Name.size() <= 120
+        && data.dev1Role is string && data.dev1Role.size() <= 120
+        && isOptionalString(data, 'dev1AvatarUrl', 200000)
+        && isOptionalAssistantProfile(data, 'dev1Assistant')
+        && data.dev2Name is string && data.dev2Name.size() <= 120
+        && data.dev2Role is string && data.dev2Role.size() <= 120
+        && isOptionalString(data, 'dev2AvatarUrl', 200000)
+        && isOptionalAssistantProfile(data, 'dev2Assistant')
+        && data.activeModelId is string && data.activeModelId.size() <= 120
+        && data.activeVoice is string && data.activeVoice.size() <= 60
+        && data.assistantPersona is string && data.assistantPersona.size() <= 3000
+        && data.autoSaveMemory is bool
+        && data.autoApplyActions is bool
+        && data.personalAssistantEnabled is bool
+        && data.theme in ['light', 'dark']
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProject(data) {
+      return data.keys().hasAll(['id', 'ownerUid', 'ownerId', 'visibility', 'title', 'summary', 'goal', 'status', 'priority', 'leadDev', 'category', 'targetDate', 'stalledReason', 'nextCheckpoint', 'lastActivityAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'ownerId', 'visibility', 'title', 'summary', 'goal', 'status', 'priority', 'leadDev', 'category', 'targetDate', 'stalledReason', 'nextCheckpoint', 'lastActivityAt', 'createdAt', 'updatedAt'])
+        && data.id is number && data.id > 0
+        && data.ownerUid is string && isValidId(data.ownerUid)
+        && data.ownerId is number && data.ownerId > 0
+        && data.visibility in ['shared', 'personal']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && data.summary is string && data.summary.size() <= 2500
+        && data.goal is string && data.goal.size() <= 1200
+        && data.status in ['idea', 'planning', 'active', 'paused', 'review', 'done']
+        && data.priority in ['low', 'medium', 'high']
+        && data.leadDev in ['dev1', 'dev2', 'both']
+        && data.category is string && data.category.size() <= 80
+        && data.targetDate is string && data.targetDate.size() <= 30
+        && data.stalledReason is string && data.stalledReason.size() <= 600
+        && data.nextCheckpoint is string && data.nextCheckpoint.size() <= 600
+        && data.lastActivityAt is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlan(data) {
+      return data.keys().hasAll(['id', 'ownerUid', 'projectId', 'name', 'kind', 'rationale', 'tradeoffs', 'status', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'projectId', 'name', 'kind', 'rationale', 'tradeoffs', 'status', 'createdAt'])
+        && data.id is number && data.id > 0
+        && data.ownerUid is string && isValidId(data.ownerUid)
+        && data.projectId is number && data.projectId > 0
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && data.kind in ['primary', 'alternative']
+        && data.rationale is string && data.rationale.size() <= 1500
+        && data.tradeoffs is string && data.tradeoffs.size() <= 1500
+        && data.status in ['active', 'standby', 'archived']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidStage(data) {
+      return data.keys().hasAll(['id', 'ownerUid', 'projectId', 'title', 'description', 'phaseOrder', 'status', 'assignee', 'startDate', 'endDate', 'acceptanceCriteria', 'nextStep', 'checklist', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'projectId', 'planId', 'title', 'description', 'phaseOrder', 'status', 'assignee', 'startDate', 'endDate', 'acceptanceCriteria', 'nextStep', 'checklist', 'createdAt', 'updatedAt'])
+        && data.id is number && data.id > 0
+        && data.ownerUid is string && isValidId(data.ownerUid)
+        && data.projectId is number && data.projectId > 0
+        && isOptionalNumberOrNull(data, 'planId')
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.description is string && data.description.size() <= 2500
+        && data.phaseOrder is number && data.phaseOrder >= 0 && data.phaseOrder <= 500
+        && data.status in ['todo', 'in_progress', 'blocked', 'done']
+        && data.assignee in ['dev1', 'dev2', 'both']
+        && data.startDate is string && data.startDate.size() <= 20
+        && data.endDate is string && data.endDate.size() <= 20
+        && data.acceptanceCriteria is string && data.acceptanceCriteria.size() <= 1200
+        && data.nextStep is string && data.nextStep.size() <= 800
+        && data.checklist is list && data.checklist.size() <= 60
+        && (data.checklist.size() == 0 || data.checklist[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNote(data) {
+      return data.keys().hasAll(['id', 'ownerUid', 'ownerId', 'authorDev', 'scope', 'visibility', 'title', 'content', 'audioDataUrl', 'audioDurationSec', 'pinned', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'ownerId', 'projectId', 'stageId', 'authorDev', 'scope', 'visibility', 'title', 'content', 'audioDataUrl', 'audioDurationSec', 'pinned', 'createdAt', 'updatedAt'])
+        && data.id is number && data.id > 0
+        && data.ownerUid is string && isValidId(data.ownerUid)
+        && data.ownerId is number && data.ownerId > 0
+        && isOptionalNumberOrNull(data, 'projectId')
+        && isOptionalNumberOrNull(data, 'stageId')
+        && data.authorDev in ['dev1', 'dev2']
+        && data.scope in ['personal', 'project', 'shared']
+        && data.visibility in ['shared', 'personal']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.content is string && data.content.size() <= 16000
+        && data.audioDataUrl is string && data.audioDataUrl.size() <= 600000
+        && data.audioDurationSec is number && data.audioDurationSec >= 0 && data.audioDurationSec <= 600
+        && data.pinned is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReminder(data) {
+      return data.keys().hasAll(['id', 'ownerUid', 'ownerId', 'assignee', 'visibility', 'title', 'dueDate', 'completed', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'ownerId', 'projectId', 'stageId', 'assignee', 'visibility', 'title', 'dueDate', 'completed', 'createdAt'])
+        && data.id is number && data.id > 0
+        && data.ownerUid is string && isValidId(data.ownerUid)
+        && data.ownerId is number && data.ownerId > 0
+        && isOptionalNumberOrNull(data, 'projectId')
+        && isOptionalNumberOrNull(data, 'stageId')
+        && data.assignee in ['dev1', 'dev2', 'both']
+        && data.visibility in ['shared', 'personal']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 280
+        && data.dueDate is string && data.dueDate.size() <= 20
+        && data.completed is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDiagram(data) {
+      return data.keys().hasAll(['id', 'ownerUid', 'ownerId', 'visibility', 'title', 'description', 'elements', 'viewState', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'ownerId', 'projectId', 'visibility', 'title', 'description', 'elements', 'viewState', 'createdAt', 'updatedAt'])
+        && data.id is number && data.id > 0
+        && data.ownerUid is string && isValidId(data.ownerUid)
+        && data.ownerId is number && data.ownerId > 0
+        && isOptionalNumberOrNull(data, 'projectId')
+        && data.visibility in ['shared', 'personal']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.description is string && data.description.size() <= 1200
+        && data.elements is list && data.elements.size() <= 250
+        && (data.elements.size() == 0 || data.elements[0] is map)
+        && data.viewState is map && data.viewState.size() <= 20
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProvider(data) {
+      return data.keys().hasAll(['id', 'ownerUid', 'name', 'providerType', 'baseUrl', 'envKeyRef', 'notes', 'isBuiltIn', 'isEnabled', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'name', 'providerType', 'baseUrl', 'envKeyRef', 'notes', 'isBuiltIn', 'isEnabled', 'createdAt'])
+        && data.id is number && data.id > 0
+        && data.ownerUid is string && isValidId(data.ownerUid)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
+        && data.providerType in ['gemini_server', 'openai_compatible', 'anthropic_compatible', 'local_ollama', 'custom']
+        && data.baseUrl is string && data.baseUrl.size() <= 320
+        && data.envKeyRef is string && data.envKeyRef.size() <= 100
+        && data.notes is string && data.notes.size() <= 1000
+        && data.isBuiltIn is bool
+        && data.isEnabled is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidModel(data) {
+      return data.keys().hasAll(['id', 'ownerUid', 'providerId', 'modelId', 'displayName', 'roleTag', 'thinkingLevel', 'contextWindow', 'isDefault', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'providerId', 'modelId', 'displayName', 'roleTag', 'thinkingLevel', 'contextWindow', 'isDefault', 'createdAt'])
+        && data.id is number && data.id > 0
+        && data.ownerUid is string && isValidId(data.ownerUid)
+        && data.providerId is number && data.providerId > 0
+        && data.modelId is string && data.modelId.size() >= 1 && data.modelId.size() <= 120
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 140
+        && data.roleTag is string && data.roleTag.size() <= 60
+        && data.thinkingLevel in ['minimal', 'low', 'medium', 'high']
+        && data.contextWindow is number && data.contextWindow > 0 && data.contextWindow <= 10000000
+        && data.isDefault is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMemory(data) {
+      return data.keys().hasAll(['id', 'ownerUid', 'layer', 'title', 'content', 'pinned', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'projectId', 'layer', 'title', 'content', 'pinned', 'createdAt', 'updatedAt'])
+        && data.id is number && data.id > 0
+        && data.ownerUid is string && isValidId(data.ownerUid)
+        && isOptionalNumberOrNull(data, 'projectId')
+        && data.layer in ['working', 'decisions', 'developer', 'archive']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.content is string && data.content.size() <= 6000
+        && data.pinned is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAssistantMessage(data) {
+      return data.keys().hasAll(['id', 'ownerUid', 'role', 'content', 'inputMode', 'modelUsed', 'memoryRefs', 'actions', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'projectId', 'role', 'content', 'inputMode', 'modelUsed', 'memoryRefs', 'actions', 'createdAt'])
+        && data.id is number && data.id > 0
+        && data.ownerUid is string && isValidId(data.ownerUid)
+        && isOptionalNumberOrNull(data, 'projectId')
+        && data.role in ['user', 'assistant']
+        && data.content is string && data.content.size() <= 32000
+        && data.inputMode in ['text', 'voice']
+        && data.modelUsed is string && data.modelUsed.size() <= 120
+        && data.memoryRefs is list && data.memoryRefs.size() <= 50
+        && (data.memoryRefs.size() == 0 || data.memoryRefs[0] is number)
+        && data.actions is list && data.actions.size() <= 20
+        && (data.actions.size() == 0 || data.actions[0] is map)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPersonalMessage(data) {
+      return data.keys().hasAll(['id', 'ownerUid', 'devKey', 'role', 'content', 'modelUsed', 'actions', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'devKey', 'role', 'content', 'inputMode', 'researchMode', 'modelUsed', 'actions', 'sources', 'createdAt'])
+        && data.id is string && isValidId(data.id)
+        && data.ownerUid is string && data.ownerUid == request.auth.uid && isValidId(data.ownerUid)
+        && data.devKey in ['dev1', 'dev2']
+        && data.role in ['user', 'assistant']
+        && data.content is string && data.content.size() <= 32000
+        && (!( 'inputMode' in data ) || data.inputMode in ['text', 'voice'])
+        && (!( 'researchMode' in data ) || data.researchMode in ['chat', 'web_search', 'deep_research'])
+        && data.modelUsed is string && data.modelUsed.size() <= 120
+        && data.actions is list && data.actions.size() <= 20
+        && (data.actions.size() == 0 || data.actions[0] is map)
+        && isOptionalBoundedList(data, 'sources', 40)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidActivity(data) {
+      return data.keys().hasAll(['id', 'ownerUid', 'entityType', 'entityTitle', 'action', 'actorName', 'detail', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'projectId', 'entityType', 'entityTitle', 'action', 'actorName', 'detail', 'createdAt'])
+        && data.id is number && data.id > 0
+        && data.ownerUid is string && isValidId(data.ownerUid)
+        && isOptionalNumberOrNull(data, 'projectId')
+        && data.entityType in ['project', 'stage', 'plan', 'note', 'diagram', 'reminder', 'desk']
+        && data.entityTitle is string && data.entityTitle.size() <= 200
+        && data.action in ['created', 'updated', 'deleted', 'promoted', 'rescued', 'reordered', 'triaged']
+        && data.actorName is string && data.actorName.size() <= 120
+        && data.detail is string && data.detail.size() <= 500
+        && data.createdAt is timestamp;
+    }
+
+    // ---------- Private User Profile (PII isolated to owner) ----------
+    match /users/{uid} {
+      allow get: if isValidId(uid) && isOwner(uid);
+      allow list: if false;
+      allow create: if isValidId(uid) && isOwner(uid)
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) && isOwner(uid)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().numericId == existing().numericId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatarUrl', 'workspaceId', 'devSlot', 'email', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // ---------- Shared Studio Workspace (Erkan & Yiğit only, no invite codes) ----------
+    match /workspaces/{workspaceId} {
+      allow get: if isValidId(workspaceId) && workspaceId == 'meridyen-main' && isStudioUser();
+      allow list: if false;
+      allow create: if isValidId(workspaceId) && workspaceId == 'meridyen-main' && isStudioUser()
+        && isValidWorkspace(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(workspaceId) && isWorkspaceMember(workspaceId)
+        && isValidWorkspace(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'demoDataCleared', 'updatedAt']);
+      allow delete: if false;
+
+      match /members/{memberUid} {
+        allow get: if isValidId(workspaceId) && isValidId(memberUid) && workspaceId == 'meridyen-main' && isStudioUser()
+          && (request.auth.uid == memberUid || isWorkspaceMember(workspaceId));
+        allow list: if isValidId(workspaceId) && isWorkspaceMember(workspaceId);
+        allow create: if isValidId(workspaceId) && isValidId(memberUid) && workspaceId == 'meridyen-main'
+          && isOwner(memberUid)
+          && isValidMember(incoming())
+          && incoming().uid == memberUid
+          && incoming().joinedAt == request.time
+          && (
+            (incoming().role == 'owner' && getAfter(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerUid == request.auth.uid) ||
+            (incoming().role == 'member' && exists(/databases/$(database)/documents/workspaces/$(workspaceId)))
+          );
+        allow update: if isValidId(workspaceId) && isValidId(memberUid) && isOwner(memberUid) && isWorkspaceMember(workspaceId)
+          && isValidMember(incoming())
+          && incoming().uid == existing().uid
+          && incoming().userId == existing().userId
+          && incoming().role == existing().role
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatarUrl', 'devSlot']);
+        allow delete: if isValidId(workspaceId) && isValidId(memberUid) && isWorkspaceOwner(workspaceId) && memberUid != request.auth.uid;
+      }
+
+      match /settings/{docId} {
+        allow get: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId);
+        allow list: if false;
+        allow create: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId)
+          && isValidSettings(incoming())
+          && incoming().ownerUid == request.auth.uid
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(docId) && isWorkspaceMember(workspaceId)
+          && isValidSettings(incoming())
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['dev1Name', 'dev1Role', 'dev1AvatarUrl', 'dev1Assistant', 'dev2Name', 'dev2Role', 'dev2AvatarUrl', 'dev2Assistant', 'activeModelId', 'activeVoice', 'assistantPersona', 'autoSaveMemory', 'autoApplyActions', 'personalAssistantEnabled', 'theme', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /projects/{projectId} {
+        allow get: if isValidId(workspaceId) && isValidId(projectId) && isWorkspaceMember(workspaceId)
+          && (existing().visibility == 'shared' || existing().ownerUid == request.auth.uid);
+        allow list: if isValidId(workspaceId) && isWorkspaceMember(workspaceId)
+          && (existing().visibility == 'shared' || existing().ownerUid == request.auth.uid);
+        allow create: if isValidId(workspaceId) && isValidId(projectId) && isWorkspaceMember(workspaceId)
+          && isValidProject(incoming())
+          && incoming().ownerUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(projectId) && isWorkspaceMember(workspaceId)
+          && (existing().visibility == 'shared' || existing().ownerUid == request.auth.uid)
+          && isValidProject(incoming())
+          && incoming().id == existing().id
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'summary', 'goal', 'status', 'priority', 'leadDev', 'category', 'targetDate', 'stalledReason', 'nextCheckpoint', 'visibility', 'lastActivityAt', 'updatedAt']);
+        allow delete: if isValidId(workspaceId) && isValidId(projectId) && isWorkspaceMember(workspaceId)
+          && (existing().visibility == 'shared' || existing().ownerUid == request.auth.uid);
+      }
+
+      match /plans/{planId} {
+        allow get: if isValidId(workspaceId) && isValidId(planId) && isWorkspaceMember(workspaceId);
+        allow list: if isValidId(workspaceId) && isWorkspaceMember(workspaceId);
+        allow create: if isValidId(workspaceId) && isValidId(planId) && isWorkspaceMember(workspaceId)
+          && isValidPlan(incoming())
+          && incoming().ownerUid == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(planId) && isWorkspaceMember(workspaceId)
+          && isValidPlan(incoming())
+          && incoming().id == existing().id
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().projectId == existing().projectId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'kind', 'rationale', 'tradeoffs', 'status']);
+        allow delete: if isValidId(workspaceId) && isValidId(planId) && isWorkspaceMember(workspaceId);
+      }
+
+      match /stages/{stageId} {
+        allow get: if isValidId(workspaceId) && isValidId(stageId) && isWorkspaceMember(workspaceId);
+        allow list: if isValidId(workspaceId) && isWorkspaceMember(workspaceId);
+        allow create: if isValidId(workspaceId) && isValidId(stageId) && isWorkspaceMember(workspaceId)
+          && isValidStage(incoming())
+          && incoming().ownerUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(stageId) && isWorkspaceMember(workspaceId)
+          && isValidStage(incoming())
+          && incoming().id == existing().id
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().projectId == existing().projectId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['planId', 'title', 'description', 'phaseOrder', 'status', 'assignee', 'startDate', 'endDate', 'acceptanceCriteria', 'nextStep', 'checklist', 'updatedAt']);
+        allow delete: if isValidId(workspaceId) && isValidId(stageId) && isWorkspaceMember(workspaceId);
+      }
+
+      match /notes/{noteId} {
+        allow get: if isValidId(workspaceId) && isValidId(noteId) && isWorkspaceMember(workspaceId)
+          && (existing().visibility == 'shared' || existing().ownerUid == request.auth.uid);
+        allow list: if isValidId(workspaceId) && isWorkspaceMember(workspaceId)
+          && (existing().visibility == 'shared' || existing().ownerUid == request.auth.uid);
+        allow create: if isValidId(workspaceId) && isValidId(noteId) && isWorkspaceMember(workspaceId)
+          && isValidNote(incoming())
+          && incoming().ownerUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(noteId) && isWorkspaceMember(workspaceId)
+          && (existing().visibility == 'shared' || existing().ownerUid == request.auth.uid)
+          && isValidNote(incoming())
+          && incoming().id == existing().id
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['projectId', 'stageId', 'authorDev', 'scope', 'visibility', 'title', 'content', 'audioDataUrl', 'audioDurationSec', 'pinned', 'updatedAt']);
+        allow delete: if isValidId(workspaceId) && isValidId(noteId) && isWorkspaceMember(workspaceId)
+          && (existing().visibility == 'shared' || existing().ownerUid == request.auth.uid);
+      }
+
+      match /reminders/{reminderId} {
+        allow get: if isValidId(workspaceId) && isValidId(reminderId) && isWorkspaceMember(workspaceId)
+          && (existing().visibility == 'shared' || existing().ownerUid == request.auth.uid);
+        allow list: if isValidId(workspaceId) && isWorkspaceMember(workspaceId)
+          && (existing().visibility == 'shared' || existing().ownerUid == request.auth.uid);
+        allow create: if isValidId(workspaceId) && isValidId(reminderId) && isWorkspaceMember(workspaceId)
+          && isValidReminder(incoming())
+          && incoming().ownerUid == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(reminderId) && isWorkspaceMember(workspaceId)
+          && (existing().visibility == 'shared' || existing().ownerUid == request.auth.uid)
+          && isValidReminder(incoming())
+          && incoming().id == existing().id
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['projectId', 'stageId', 'assignee', 'visibility', 'title', 'dueDate', 'completed']);
+        allow delete: if isValidId(workspaceId) && isValidId(reminderId) && isWorkspaceMember(workspaceId)
+          && (existing().visibility == 'shared' || existing().ownerUid == request.auth.uid);
+      }
+
+      match /diagrams/{diagramId} {
+        allow get: if isValidId(workspaceId) && isValidId(diagramId) && isWorkspaceMember(workspaceId)
+          && (existing().visibility == 'shared' || existing().ownerUid == request.auth.uid);
+        allow list: if isValidId(workspaceId) && isWorkspaceMember(workspaceId)
+          && (existing().visibility == 'shared' || existing().ownerUid == request.auth.uid);
+        allow create: if isValidId(workspaceId) && isValidId(diagramId) && isWorkspaceMember(workspaceId)
+          && isValidDiagram(incoming())
+          && incoming().ownerUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(diagramId) && isWorkspaceMember(workspaceId)
+          && (existing().visibility == 'shared' || existing().ownerUid == request.auth.uid)
+          && isValidDiagram(incoming())
+          && incoming().id == existing().id
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['projectId', 'visibility', 'title', 'description', 'elements', 'viewState', 'updatedAt']);
+        allow delete: if isValidId(workspaceId) && isValidId(diagramId) && isWorkspaceMember(workspaceId)
+          && (existing().visibility == 'shared' || existing().ownerUid == request.auth.uid);
+      }
+
+      match /providers/{providerId} {
+        allow get: if isValidId(workspaceId) && isValidId(providerId) && isWorkspaceMember(workspaceId);
+        allow list: if isValidId(workspaceId) && isWorkspaceMember(workspaceId);
+        allow create: if isValidId(workspaceId) && isValidId(providerId) && isWorkspaceMember(workspaceId)
+          && isValidProvider(incoming())
+          && incoming().ownerUid == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(providerId) && isWorkspaceMember(workspaceId)
+          && isValidProvider(incoming())
+          && incoming().id == existing().id
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'providerType', 'baseUrl', 'envKeyRef', 'notes', 'isEnabled']);
+        allow delete: if isValidId(workspaceId) && isValidId(providerId) && isWorkspaceMember(workspaceId)
+          && existing().isBuiltIn == false;
+      }
+
+      match /models/{modelId} {
+        allow get: if isValidId(workspaceId) && isValidId(modelId) && isWorkspaceMember(workspaceId);
+        allow list: if isValidId(workspaceId) && isWorkspaceMember(workspaceId);
+        allow create: if isValidId(workspaceId) && isValidId(modelId) && isWorkspaceMember(workspaceId)
+          && isValidModel(incoming())
+          && incoming().ownerUid == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(modelId) && isWorkspaceMember(workspaceId)
+          && isValidModel(incoming())
+          && incoming().id == existing().id
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().providerId == existing().providerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['modelId', 'displayName', 'roleTag', 'thinkingLevel', 'contextWindow', 'isDefault']);
+        allow delete: if isValidId(workspaceId) && isValidId(modelId) && isWorkspaceMember(workspaceId);
+      }
+
+      match /memories/{memoryId} {
+        allow get: if isValidId(workspaceId) && isValidId(memoryId) && isWorkspaceMember(workspaceId);
+        allow list: if isValidId(workspaceId) && isWorkspaceMember(workspaceId);
+        allow create: if isValidId(workspaceId) && isValidId(memoryId) && isWorkspaceMember(workspaceId)
+          && isValidMemory(incoming())
+          && incoming().ownerUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(memoryId) && isWorkspaceMember(workspaceId)
+          && isValidMemory(incoming())
+          && incoming().id == existing().id
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['projectId', 'layer', 'title', 'content', 'pinned', 'updatedAt']);
+        allow delete: if isValidId(workspaceId) && isValidId(memoryId) && isWorkspaceMember(workspaceId);
+      }
+
+      match /messages/{messageId} {
+        allow get: if isValidId(workspaceId) && isValidId(messageId) && isWorkspaceMember(workspaceId);
+        allow list: if isValidId(workspaceId) && isWorkspaceMember(workspaceId);
+        allow create: if isValidId(workspaceId) && isValidId(messageId) && isWorkspaceMember(workspaceId)
+          && isValidAssistantMessage(incoming())
+          && incoming().ownerUid == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(messageId) && isWorkspaceMember(workspaceId)
+          && isValidAssistantMessage(incoming())
+          && incoming().id == existing().id
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().role == existing().role
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['actions']);
+        allow delete: if isValidId(workspaceId) && isValidId(messageId) && isWorkspaceMember(workspaceId);
+      }
+
+      match /personalMessages/{messageId} {
+        allow get: if isValidId(workspaceId) && isValidId(messageId) && isWorkspaceMember(workspaceId)
+          && existing().ownerUid == request.auth.uid;
+        allow list: if isValidId(workspaceId) && isWorkspaceMember(workspaceId)
+          && existing().ownerUid == request.auth.uid;
+        allow create: if isValidId(workspaceId) && isValidId(messageId) && isWorkspaceMember(workspaceId)
+          && isValidPersonalMessage(incoming())
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(workspaceId) && isValidId(messageId) && isWorkspaceMember(workspaceId)
+          && existing().ownerUid == request.auth.uid
+          && isValidPersonalMessage(incoming())
+          && incoming().id == existing().id
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['actions']);
+        allow delete: if isValidId(workspaceId) && isValidId(messageId) && isWorkspaceMember(workspaceId)
+          && existing().ownerUid == request.auth.uid;
+      }
+
+      match /activities/{activityId} {
+        allow get: if isValidId(workspaceId) && isValidId(activityId) && isWorkspaceMember(workspaceId);
+        allow list: if isValidId(workspaceId) && isWorkspaceMember(workspaceId);
+        allow create: if isValidId(workspaceId) && isValidId(activityId) && isWorkspaceMember(workspaceId)
+          && isValidActivity(incoming())
+          && incoming().ownerUid == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(workspaceId) && isValidId(activityId) && isWorkspaceMember(workspaceId);
+      }
+    }
+  }
+}

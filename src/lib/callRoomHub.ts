@@ -17,6 +17,7 @@ import {
   appendUniqueMessage,
   appendUniqueTranscript,
   createEmptyCallRoomSnapshot,
+  createEmptySharedBoardState,
   removeCallParticipant,
   undoLastAnnotationByAuthor,
   upsertCallParticipant,
@@ -105,12 +106,58 @@ const pingSchema = z.object({
   type: z.literal('ping'),
 });
 
+const canvasPointSchema = z.object({
+  x: z.number().finite().min(-20000).max(20000),
+  y: z.number().finite().min(-20000).max(20000),
+});
+
+const canvasElementSchema = z.object({
+  id: z.string().min(1).max(80),
+  type: z.enum(['rect', 'ellipse', 'diamond', 'sticky', 'arrow', 'freedraw', 'text']),
+  x: z.number().finite().min(-20000).max(20000),
+  y: z.number().finite().min(-20000).max(20000),
+  width: z.number().finite().min(-20000).max(20000),
+  height: z.number().finite().min(-20000).max(20000),
+  text: z.string().max(1500).optional(),
+  stroke: z.string().max(32),
+  fill: z.string().max(32),
+  strokeWidth: z.number().finite().min(0.5).max(24),
+  points: z.array(canvasPointSchema).max(400).optional(),
+  endX: z.number().finite().min(-20000).max(20000).optional(),
+  endY: z.number().finite().min(-20000).max(20000).optional(),
+  fromId: z.string().max(80).optional(),
+  toId: z.string().max(80).optional(),
+  linkedStageId: z.number().int().nullable().optional(),
+  roughness: z.number().finite().min(0).max(10).optional(),
+});
+
+const boardOpenSchema = z.object({
+  type: z.literal('board:open'),
+  open: z.boolean(),
+  diagramId: z.number().int().nullable().optional(),
+  title: z.string().trim().max(160).optional(),
+  elements: z.array(canvasElementSchema).max(200).optional(),
+});
+
+const boardSyncSchema = z.object({
+  type: z.literal('board:sync'),
+  diagramId: z.number().int().nullable().optional(),
+  title: z.string().trim().max(160).optional(),
+  elements: z.array(canvasElementSchema).max(200),
+});
+
+const boardCursorSchema = z.object({
+  type: z.literal('board:cursor'),
+  x: z.number().finite().min(-20000).max(20000),
+  y: z.number().finite().min(-20000).max(20000),
+});
+
 interface PeerConnectionMeta {
   peerId: string;
   roomKey: string;
   devKey: DevKey;
   displayName: string;
-  alive: boolean;
+  missedPings: number;
 }
 
 interface InternalCallRoom {
@@ -249,7 +296,7 @@ class CallRoomHub {
     const wss = new WebSocketServer({
       server: httpServer,
       path: '/ws/call',
-      maxPayload: 128 * 1024,
+      maxPayload: 512 * 1024,
     });
     this.wss = wss;
 
@@ -258,14 +305,14 @@ class CallRoomHub {
     const heartbeat = setInterval(() => {
       for (const client of wss.clients) {
         const meta = peerMetaBySocket.get(client);
-        if (meta && !meta.alive) {
+        if (meta && meta.missedPings >= 3) {
           this.removePeer(meta);
           peerMetaBySocket.delete(client);
           client.terminate();
           continue;
         }
         if (meta) {
-          meta.alive = false;
+          meta.missedPings += 1;
         }
         try {
           client.ping();
@@ -273,7 +320,7 @@ class CallRoomHub {
           // ignore
         }
       }
-    }, 25000);
+    }, 20000);
 
     wss.on('close', () => {
       clearInterval(heartbeat);
@@ -282,7 +329,7 @@ class CallRoomHub {
     wss.on('connection', (ws: WebSocket) => {
       ws.on('pong', () => {
         const meta = peerMetaBySocket.get(ws);
-        if (meta) meta.alive = true;
+        if (meta) meta.missedPings = 0;
       });
 
       ws.on('close', () => {
@@ -321,7 +368,7 @@ class CallRoomHub {
         if (msgType === 'ping') {
           if (pingSchema.safeParse(data).success) {
             const meta = peerMetaBySocket.get(ws);
-            if (meta) meta.alive = true;
+            if (meta) meta.missedPings = 0;
             safeSend(ws, { type: 'pong', ts: Date.now() });
           }
           return;
@@ -380,7 +427,7 @@ class CallRoomHub {
             roomKey,
             devKey: resolvedDevKey,
             displayName: parsed.data.displayName,
-            alive: true,
+            missedPings: 0,
           };
           peerMetaBySocket.set(ws, meta);
           room.sockets.set(peerId, ws);
@@ -422,7 +469,7 @@ class CallRoomHub {
           safeSend(ws, { type: 'error', message: 'Önce odaya katılmalısınız.' });
           return;
         }
-        meta.alive = true;
+        meta.missedPings = 0;
         const room = this.rooms.get(meta.roomKey);
         if (!room) return;
 
@@ -602,6 +649,77 @@ class CallRoomHub {
             annotations: [],
           };
           this.broadcastRoomState(meta.roomKey);
+          return;
+        }
+
+        if (msgType === 'board:open') {
+          const parsed = boardOpenSchema.safeParse(data);
+          if (!parsed.success) return;
+          const prev = room.snapshot.sharedBoard ?? createEmptySharedBoardState();
+          const nowIso = new Date().toISOString();
+          const nextBoard = {
+            open: parsed.data.open,
+            diagramId: parsed.data.diagramId !== undefined ? parsed.data.diagramId : prev.diagramId,
+            title: parsed.data.title !== undefined && parsed.data.title ? parsed.data.title : prev.title,
+            elements: parsed.data.elements !== undefined ? parsed.data.elements : prev.elements,
+            version: prev.version + 1,
+            updatedByPeerId: meta.peerId,
+            updatedByName: meta.displayName,
+            updatedAt: nowIso,
+          };
+          room.snapshot = {
+            ...room.snapshot,
+            sharedBoard: nextBoard,
+          };
+          this.broadcastRoomState(meta.roomKey);
+          return;
+        }
+
+        if (msgType === 'board:sync') {
+          const parsed = boardSyncSchema.safeParse(data);
+          if (!parsed.success) return;
+          const prev = room.snapshot.sharedBoard ?? createEmptySharedBoardState();
+          const nowIso = new Date().toISOString();
+          const nextBoard = {
+            ...prev,
+            open: true,
+            diagramId: parsed.data.diagramId !== undefined ? parsed.data.diagramId : prev.diagramId,
+            title: parsed.data.title !== undefined && parsed.data.title ? parsed.data.title : prev.title,
+            elements: parsed.data.elements,
+            version: prev.version + 1,
+            updatedByPeerId: meta.peerId,
+            updatedByName: meta.displayName,
+            updatedAt: nowIso,
+          };
+          room.snapshot = {
+            ...room.snapshot,
+            sharedBoard: nextBoard,
+          };
+          for (const [otherPeerId, otherSock] of room.sockets.entries()) {
+            if (otherPeerId !== meta.peerId) {
+              safeSend(otherSock, { type: 'board:update', board: nextBoard });
+            }
+          }
+          return;
+        }
+
+        if (msgType === 'board:cursor') {
+          const parsed = boardCursorSchema.safeParse(data);
+          if (!parsed.success) return;
+          const payload = {
+            type: 'board:cursor',
+            peerId: meta.peerId,
+            devKey: meta.devKey,
+            displayName: meta.displayName,
+            x: Math.round(parsed.data.x),
+            y: Math.round(parsed.data.y),
+            updatedAt: Date.now(),
+          };
+          for (const [otherPeerId, otherSock] of room.sockets.entries()) {
+            if (otherPeerId !== meta.peerId) {
+              safeSend(otherSock, payload);
+            }
+          }
         }
       });
     });

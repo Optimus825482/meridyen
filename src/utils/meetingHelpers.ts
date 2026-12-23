@@ -125,6 +125,7 @@ export function createInitialStudioLiveState(nowIso = new Date().toISOString()):
       completedSessions: 0,
       updatedAt: nowIso,
     },
+    activeCall: null,
   };
 }
 

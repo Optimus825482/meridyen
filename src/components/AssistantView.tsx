@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
   Check,
   ExternalLink,
   FileText,
@@ -42,6 +43,8 @@ import {
   type ClientAttachmentDraft,
 } from '../utils/attachmentHelpers';
 import { authFetch } from '../lib/firebase';
+import { getAssistantProfile } from '../utils/assistantProfileHelpers';
+import { AssistantBridgePanel } from './AssistantBridgePanel';
 import { AvatarImage } from './AvatarImage';
 
 function renderSafeFormattedText(raw: string): React.ReactNode {
@@ -78,6 +81,7 @@ interface AssistantViewProps {
   projects: ProjectRecord[];
   models: ModelRecord[];
   settings: WorkspaceSettings;
+  sharedContextSummary?: string;
   onRequireSignIn: () => void;
   onSendMessage: (
     message: string,
@@ -104,6 +108,7 @@ export const AssistantView: React.FC<AssistantViewProps> = ({
   projects,
   models,
   settings,
+  sharedContextSummary = '',
   onRequireSignIn,
   onSendMessage,
   onApplyAction,
@@ -120,6 +125,7 @@ export const AssistantView: React.FC<AssistantViewProps> = ({
   const [sending, setSending] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [activeLayer, setActiveLayer] = useState<MemoryLayer>('decisions');
+  const [activeTab, setActiveTab] = useState<'studio' | 'bridge'>('studio');
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
   const [attachments, setAttachments] = useState<ClientAttachmentDraft[]>([]);
 
@@ -140,6 +146,10 @@ export const AssistantView: React.FC<AssistantViewProps> = ({
     currentDevSlot === 'dev2'
       ? settings.dev2AvatarUrl || AVATAR_DEV2
       : settings.dev1AvatarUrl || AVATAR_DEV1;
+
+  const partnerSlot: DevKey = currentDevSlot === 'dev2' ? 'dev1' : 'dev2';
+  const myAssistantProfile = getAssistantProfile(settings, currentDevSlot);
+  const partnerAssistantProfile = getAssistantProfile(settings, partnerSlot);
 
   const grouped = groupMemoriesByLayer(memories);
   const layerEntries = grouped[activeLayer];
@@ -396,6 +406,48 @@ export const AssistantView: React.FC<AssistantViewProps> = ({
         </div>
       )}
 
+      <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[var(--surface-2)] self-start w-fit" role="tablist" aria-label="Asistan sekmeleri">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'studio'}
+          onClick={() => setActiveTab('studio')}
+          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+            activeTab === 'studio'
+              ? 'bg-[var(--surface)] text-[var(--ink)] shadow-sm'
+              : 'text-[var(--muted)] hover:text-[var(--ink)]'
+          }`}
+        >
+          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Ortak Stüdyo Asistanı</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'bridge'}
+          onClick={() => setActiveTab('bridge')}
+          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+            activeTab === 'bridge'
+              ? 'bg-[var(--surface)] text-[var(--ink)] shadow-sm'
+              : 'text-[var(--muted)] hover:text-[var(--ink)]'
+          }`}
+        >
+          <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Asistan İletişimi ({myAssistantProfile.name} ↔ {partnerAssistantProfile.name})</span>
+        </button>
+      </div>
+
+      {activeTab === 'bridge' ? (
+        <AssistantBridgePanel
+          isAuthenticated={isAuthenticated}
+          currentDevSlot={currentDevSlot}
+          settings={settings}
+          projects={projects}
+          selectedProjectId={projectId}
+          sharedContextSummary={sharedContextSummary}
+          onRequireSignIn={onRequireSignIn}
+        />
+      ) : (
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-stretch">
         <section className="xl:col-span-7 rounded-[18px] border border-[var(--line)] bg-[var(--surface)] shadow-[var(--shadow)] flex flex-col xl:h-[600px] min-h-[460px]">
           <div className="flex-1 overflow-y-auto p-5 space-y-4">
@@ -724,6 +776,7 @@ export const AssistantView: React.FC<AssistantViewProps> = ({
           </form>
         </section>
       </div>
+      )}
     </div>
   );
 };

@@ -4,7 +4,6 @@ import {
   Bot,
   Camera,
   Check,
-  Copy,
   Cpu,
   Eye,
   EyeOff,
@@ -20,7 +19,6 @@ import {
   Sun,
   Trash2,
   UserCircle2,
-  UserPlus,
   Users,
 } from 'lucide-react';
 import {
@@ -35,7 +33,14 @@ import {
   type WorkspaceSettings,
 } from '../types';
 import { changeUserPassword, updateUserProfile } from '../lib/firebase';
+import {
+  ALLOWED_ASSISTANT_VOICES,
+  ASSISTANT_PROFILE_LIMITS,
+  getAssistantProfile,
+  VOICE_STYLE_LABELS,
+} from '../utils/assistantProfileHelpers';
 import { AvatarImage } from './AvatarImage';
+import { VoicePreviewButton } from './VoicePreviewButton';
 import { ConfirmDialog } from './ConfirmDialog';
 import { PWAInstallButton } from './PWAInstallButton';
 import { UsageCostPanel } from './UsageCostPanel';
@@ -55,8 +60,6 @@ interface SettingsViewProps {
   onSignOut?: () => void;
   onUpdateSettings: (patch: Partial<WorkspaceSettings>) => void;
   onTogglePersonalAssistant?: (enabled: boolean) => void;
-  onJoinWorkspace?: (inviteCode: string) => Promise<void>;
-  onRegenerateInvite?: () => Promise<void>;
   onRenameWorkspace?: (name: string) => Promise<void>;
   onClearDemoData?: () => Promise<void>;
   appVersion?: string;
@@ -82,7 +85,7 @@ interface SettingsViewProps {
   onDeleteModel: (id: number) => void;
 }
 
-const VOICES = ['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr'];
+const VOICES = ALLOWED_ASSISTANT_VOICES;
 
 const SETTINGS_TABS: Array<{
   key: SettingsTabKey;
@@ -147,8 +150,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onSignOut,
   onUpdateSettings,
   onTogglePersonalAssistant,
-  onJoinWorkspace,
-  onRegenerateInvite,
   onRenameWorkspace,
   onClearDemoData,
   appVersion,
@@ -187,6 +188,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [dev2Role, setDev2Role] = useState(settings.dev2Role);
   const [persona, setPersona] = useState(settings.assistantPersona);
 
+  const myAssistantProfile = getAssistantProfile(settings, currentDevSlot);
+  const partnerDevSlot: DevKey = currentDevSlot === 'dev2' ? 'dev1' : 'dev2';
+  const partnerAssistantProfile = getAssistantProfile(settings, partnerDevSlot);
+  const partnerDisplayName = partnerDevSlot === 'dev2' ? settings.dev2Name : settings.dev1Name;
+  const [soulName, setSoulName] = useState(myAssistantProfile.name);
+  const [soulRole, setSoulRole] = useState(myAssistantProfile.role);
+  const [soulText, setSoulText] = useState(myAssistantProfile.soul);
+  const [soulVoice, setSoulVoice] = useState(myAssistantProfile.voice);
+
   const [provName, setProvName] = useState('');
   const [provType, setProvType] = useState<ProviderType>('openai_compatible');
   const [provUrl, setProvUrl] = useState('');
@@ -200,10 +210,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [modThinking, setModThinking] = useState<'minimal' | 'low' | 'medium' | 'high'>('medium');
   const [savedBanner, setSavedBanner] = useState('');
   const [wsName, setWsName] = useState(workspaceInfo?.name ?? 'Ortak Çalışma Alanı');
-  const [joinCode, setJoinCode] = useState('');
   const [wsBusy, setWsBusy] = useState(false);
   const [wsError, setWsError] = useState('');
-  const [copiedCode, setCopiedCode] = useState(false);
 
   useEffect(() => {
     setDev1Name(settings.dev1Name);
@@ -217,6 +225,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     settings.dev2Name,
     settings.dev2Role,
     settings.assistantPersona,
+  ]);
+
+  useEffect(() => {
+    setSoulName(myAssistantProfile.name);
+    setSoulRole(myAssistantProfile.role);
+    setSoulText(myAssistantProfile.soul);
+    setSoulVoice(myAssistantProfile.voice);
+  }, [
+    currentDevSlot,
+    myAssistantProfile.name,
+    myAssistantProfile.role,
+    myAssistantProfile.soul,
+    myAssistantProfile.voice,
   ]);
 
   useEffect(() => {
@@ -329,17 +350,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  const handleCopyInvite = async () => {
-    if (!workspaceInfo?.inviteCode) return;
-    try {
-      await navigator.clipboard.writeText(workspaceInfo.inviteCode);
-      setCopiedCode(true);
-      setTimeout(() => setCopiedCode(false), 1800);
-    } catch {
-      setWsError('Kod kopyalanamadı, lütfen elle seçin.');
-    }
-  };
-
   const handleRenameSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!onRenameWorkspace || !wsName.trim()) return;
@@ -350,36 +360,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       showSaved('Çalışma alanı adı güncellendi.');
     } catch (err) {
       setWsError(err instanceof Error ? err.message : 'Ad güncellenemedi.');
-    } finally {
-      setWsBusy(false);
-    }
-  };
-
-  const handleJoinSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!onJoinWorkspace || !joinCode.trim()) return;
-    setWsError('');
-    setWsBusy(true);
-    try {
-      await onJoinWorkspace(joinCode.trim().toUpperCase());
-      setJoinCode('');
-      showSaved('Ortak çalışma alanına katıldınız.');
-    } catch (err) {
-      setWsError(err instanceof Error ? err.message : 'Davet kodu geçersiz veya alan dolu.');
-    } finally {
-      setWsBusy(false);
-    }
-  };
-
-  const handleRegenInvite = async () => {
-    if (!onRegenerateInvite) return;
-    setWsError('');
-    setWsBusy(true);
-    try {
-      await onRegenerateInvite();
-      showSaved('Yeni davet kodu üretildi.');
-    } catch (err) {
-      setWsError(err instanceof Error ? err.message : 'Kod yenilenemedi.');
     } finally {
       setWsBusy(false);
     }
@@ -897,18 +877,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <label htmlFor="set-voice" className="block text-xs font-medium text-[var(--muted)] mb-1">
                   Sesli Asistan Tonu
                 </label>
-                <select
-                  id="set-voice"
-                  value={settings.activeVoice}
-                  onChange={(e) => onUpdateSettings({ activeVoice: e.target.value })}
-                  className="w-full rounded-lg border border-[var(--line)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--ink)]"
-                >
-                  {VOICES.map((v) => (
-                    <option key={v} value={v}>
-                      {v}
-                    </option>
-                  ))}
-                </select>
+                <div className="flex items-center gap-2">
+                  <select
+                    id="set-voice"
+                    value={settings.activeVoice}
+                    onChange={(e) => onUpdateSettings({ activeVoice: e.target.value })}
+                    className="flex-1 min-w-0 rounded-lg border border-[var(--line)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--ink)]"
+                  >
+                    {VOICES.map((v) => (
+                      <option key={v} value={v}>
+                        {VOICE_STYLE_LABELS[v]}
+                      </option>
+                    ))}
+                  </select>
+                  <VoicePreviewButton
+                    voice={settings.activeVoice}
+                    isAuthenticated={isAuthenticated}
+                    className="py-2 px-3 text-xs"
+                  />
+                </div>
               </div>
               <label className="flex items-center gap-2.5 text-xs font-medium text-[var(--ink-2)] pt-5">
                 <input
@@ -978,6 +965,115 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <Power className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{personalAssistantEnabled ? 'Aktif (Açık)' : 'Pasif (Kapalı)'}</span>
               </button>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const nextProfile = {
+                    name: soulName.trim().slice(0, ASSISTANT_PROFILE_LIMITS.maxName) || myAssistantProfile.name,
+                    role: soulRole.trim().slice(0, ASSISTANT_PROFILE_LIMITS.maxRole),
+                    soul: soulText.trim().slice(0, ASSISTANT_PROFILE_LIMITS.maxSoul),
+                    voice: soulVoice,
+                  };
+                  onUpdateSettings(
+                    currentDevSlot === 'dev2'
+                      ? { dev2Assistant: nextProfile }
+                      : { dev1Assistant: nextProfile }
+                  );
+                  showSaved(`${nextProfile.name} kimlik ve karakter (Soul) ayarları kaydedildi.`);
+                }}
+                className="space-y-3 pt-3 border-t border-[var(--line)]"
+              >
+                <div className="text-xs font-semibold text-[var(--ink)]">
+                  Asistan Kimliği &amp; Soul ({currentDevSlot === 'dev2' ? settings.dev2Name : settings.dev1Name})
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label htmlFor="soul-name" className="block text-[11px] font-medium text-[var(--muted)] mb-1">
+                      Asistan Adı
+                    </label>
+                    <input
+                      id="soul-name"
+                      maxLength={ASSISTANT_PROFILE_LIMITS.maxName}
+                      value={soulName}
+                      onChange={(e) => setSoulName(e.target.value)}
+                      placeholder="Örn. Atlas, Nova..."
+                      className="w-full rounded-lg border border-[var(--line)] bg-[var(--bg)] px-3 py-1.5 text-xs text-[var(--ink)]"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="soul-voice" className="block text-[11px] font-medium text-[var(--muted)] mb-1">
+                      Ses Tonu (Toplantı &amp; TTS)
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        id="soul-voice"
+                        value={soulVoice}
+                        onChange={(e) => setSoulVoice(e.target.value)}
+                        className="flex-1 min-w-0 rounded-lg border border-[var(--line)] bg-[var(--bg)] px-2.5 py-1.5 text-xs text-[var(--ink)]"
+                      >
+                        {ALLOWED_ASSISTANT_VOICES.map((v) => (
+                          <option key={v} value={v}>
+                            {VOICE_STYLE_LABELS[v]}
+                          </option>
+                        ))}
+                      </select>
+                      <VoicePreviewButton
+                        voice={soulVoice}
+                        assistantName={soulName || myAssistantProfile.name}
+                        isAuthenticated={isAuthenticated}
+                      />
+                    </div>
+                  </div>
+                </div>
+                <div>
+                  <label htmlFor="soul-role" className="block text-[11px] font-medium text-[var(--muted)] mb-1">
+                    Rol / Uzmanlık
+                  </label>
+                  <input
+                    id="soul-role"
+                    maxLength={ASSISTANT_PROFILE_LIMITS.maxRole}
+                    value={soulRole}
+                    onChange={(e) => setSoulRole(e.target.value)}
+                    placeholder="Örn. Sistem Mimarı, Ürün Stratejisti..."
+                    className="w-full rounded-lg border border-[var(--line)] bg-[var(--bg)] px-3 py-1.5 text-xs text-[var(--ink)]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="soul-text" className="block text-[11px] font-medium text-[var(--muted)] mb-1">
+                    Davranış Biçimi &amp; Karakter (Soul)
+                  </label>
+                  <textarea
+                    id="soul-text"
+                    rows={4}
+                    maxLength={ASSISTANT_PROFILE_LIMITS.maxSoul}
+                    value={soulText}
+                    onChange={(e) => setSoulText(e.target.value)}
+                    placeholder="Nasıl düşünsün, nasıl konuşsun, hangi konulara öncelik versin, kırmızı çizgileri neler olsun..."
+                    className="w-full rounded-lg border border-[var(--line)] bg-[var(--bg)] px-3 py-2 text-xs text-[var(--ink)] leading-relaxed"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="w-full rounded-lg bg-[var(--ink)] px-3.5 py-2 text-xs font-semibold text-[var(--bg)] hover:opacity-90"
+                >
+                  Kimliği &amp; Soul Bilgilerini Kaydet
+                </button>
+              </form>
+
+              <div className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)]/60 p-3 space-y-1">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="font-semibold text-[var(--ink)]">
+                    Ortağın Asistanı: {partnerAssistantProfile.name}
+                  </span>
+                  <span className="font-mono text-[10px] text-[var(--muted)]">
+                    {partnerAssistantProfile.voice}
+                  </span>
+                </div>
+                <div className="text-[11px] text-[var(--muted)]">
+                  {partnerDisplayName} · {partnerAssistantProfile.role} — Toplantıda ve ortak alanda doğrudan iletişim kurabilirsiniz.
+                </div>
+              </div>
             </section>
 
             <section className="rounded-[18px] border border-[var(--line)] bg-[var(--surface)] shadow-[var(--shadow)] p-6 space-y-3">
@@ -993,7 +1089,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       )}
 
-      {/* TAB 2: Ortak Alan & Davet */}
+      {/* TAB 2: Ortak Alan */}
       {activeTab === 'workspace' && (
         <div
           id="settings-panel-workspace"
@@ -1007,7 +1103,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <Users className="h-5 w-5 text-[var(--accent)]" aria-hidden="true" />
                 <div>
                   <h2 className="text-base font-semibold text-[var(--ink)]">
-                    Ortak Çalışma Alanı &amp; Davet
+                    Ortak Çalışma Alanı
                   </h2>
                   <p className="text-xs text-[var(--muted)]">
                     Erkan ve Yiğit hesapları aynı ortak çalışma alanında projeleri, canlı toplantı odasını ve maliyet tablosunu paylaşır; kişisel notlar yalnızca hesap sahibine görünür.
@@ -1076,59 +1172,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
 
                 <div className="space-y-4">
-                  <div className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-4 space-y-2.5">
+                  <div className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-4 space-y-2">
                     <div className="text-xs font-semibold text-[var(--ink-2)]">
-                      Ortağınızı Davet Edin
+                      Doğrudan Ortak Erişim
                     </div>
-                    <div className="flex items-center gap-2">
-                      <code className="flex-1 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-2 text-sm font-mono tracking-wider text-[var(--ink)]">
-                        {workspaceInfo.inviteCode}
-                      </code>
-                      <button
-                        type="button"
-                        onClick={handleCopyInvite}
-                        aria-label="Davet kodunu kopyala"
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-[var(--ink)] px-3 py-2 text-xs font-medium text-white dark:text-[var(--bg)] hover:opacity-90 whitespace-nowrap shrink-0"
-                      >
-                        {copiedCode ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                        <span>{copiedCode ? 'Kopyalandı' : 'Kopyala'}</span>
-                      </button>
-                      {workspaceInfo.myRole === 'owner' && (
-                        <button
-                          type="button"
-                          disabled={wsBusy}
-                          onClick={handleRegenInvite}
-                          aria-label="Yeni davet kodu üret"
-                          className="rounded-lg border border-[var(--line)] p-2 text-[var(--ink-2)] hover:bg-[var(--surface-2)] shrink-0"
-                        >
-                          <RefreshCw className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                    </div>
+                    <p className="text-xs leading-relaxed text-[var(--muted)]">
+                      Bu uygulama yalnızca <strong>Erkan Erdem</strong> ve <strong>Yiğit Avcı</strong> hesaplarına açıktır. Her iki hesap davet kodu gerekmeden doğrudan bu ortak alana bağlanır; kişisel notlar, hatırlatmalar ve kişisel asistan yalnızca hesap sahibine görünür.
+                    </p>
                   </div>
-
-                  <form onSubmit={handleJoinSubmit} className="space-y-2">
-                    <label htmlFor="join-invite-input" className="block text-xs font-medium text-[var(--muted)]">
-                      Davet Koduyla Başka Alana Katıl
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <input
-                        id="join-invite-input"
-                        value={joinCode}
-                        onChange={(e) => setJoinCode(e.target.value)}
-                        placeholder="Örn. NXS-AB12CD"
-                        className="flex-1 rounded-lg border border-[var(--line)] bg-[var(--bg)] px-3 py-2 text-sm font-mono uppercase text-[var(--ink)]"
-                      />
-                      <button
-                        type="submit"
-                        disabled={wsBusy || !joinCode.trim()}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--ink)] px-3.5 py-2 text-xs font-medium text-[var(--bg)] hover:opacity-90 disabled:opacity-45 whitespace-nowrap shrink-0"
-                      >
-                        <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Katıl</span>
-                      </button>
-                    </div>
-                  </form>
 
                   {wsError && (
                     <div role="alert" className="text-xs text-red-600 dark:text-red-400">

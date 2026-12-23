@@ -1,5 +1,6 @@
 import { GoogleGenAI } from '@google/genai';
 import type { MemoryEntry, ProjectRecord, WorkspaceSettings } from '../types.ts';
+import { ALLOWED_ASSISTANT_VOICES } from '../utils/assistantProfileHelpers.ts';
 
 export const ALLOWED_FREE_MODELS = new Set([
   'gemini-helium',
@@ -7,7 +8,7 @@ export const ALLOWED_FREE_MODELS = new Set([
   'gemini-3.5-flash-lite',
 ]);
 
-export const ALLOWED_VOICES = new Set(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']);
+export const ALLOWED_VOICES = new Set<string>(ALLOWED_ASSISTANT_VOICES);
 
 export const ai = new GoogleGenAI({
   apiKey: process.env['GEMINI_API_KEY'],

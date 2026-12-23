@@ -1,3 +1,5 @@
+import pkg from '../../package.json';
+
 export interface AppVersionInfo {
   version: string;
   buildId: string;
@@ -19,14 +21,44 @@ export interface UpdatedAppNotice {
   reason: 'version_change' | 'manual_reset' | 'service_worker';
 }
 
+const PKG_VERSION =
+  typeof pkg?.version === 'string' && pkg.version.trim() ? pkg.version.trim() : '1.2.0';
+
 export const APP_VERSION: string =
-  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.3';
+  typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__ ? __APP_VERSION__ : PKG_VERSION;
 export const APP_BUILD_ID: string =
-  typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : `${APP_VERSION}-dev`;
+  typeof __APP_BUILD_ID__ !== 'undefined' && __APP_BUILD_ID__
+    ? __APP_BUILD_ID__
+    : `${APP_VERSION}-dev`;
 export const APP_BUILT_AT: string =
   typeof __APP_BUILT_AT__ !== 'undefined' ? __APP_BUILT_AT__ : '';
 
 const NOTICE_KEY = 'nexus_app_updated_notice_v1';
+const ATTEMPTED_BUILD_KEY = 'nexus_app_update_attempted_build_v1';
+
+export function markUpdateAttempted(buildId: string): void {
+  try {
+    sessionStorage.setItem(ATTEMPTED_BUILD_KEY, buildId);
+  } catch {
+    // Ignore storage issues
+  }
+}
+
+export function getAttemptedUpdateBuild(): string | null {
+  try {
+    return sessionStorage.getItem(ATTEMPTED_BUILD_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function clearAttemptedUpdateBuild(): void {
+  try {
+    sessionStorage.removeItem(ATTEMPTED_BUILD_KEY);
+  } catch {
+    // Ignore storage issues
+  }
+}
 
 export function stripCacheBustParamFromUrl(): void {
   if (typeof window === 'undefined') return;

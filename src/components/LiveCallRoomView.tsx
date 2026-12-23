@@ -22,27 +22,32 @@ import {
   PanelTopClose,
   PanelTopOpen,
   PenTool,
+  Phone,
   PhoneCall,
   PhoneOff,
   Pin,
   Radio,
+  RefreshCw,
   Send,
   Settings2,
   Sparkles,
+  Square,
   Users,
   Video,
   VideoOff,
+  Volume2,
+  VolumeX,
   Wand2,
   X,
 } from 'lucide-react';
-import { getSessionToken } from '../lib/firebase';
+import { getFreshIdToken } from '../lib/firebase';
 
 async function callApiFetch(input: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   if (typeof init.body === 'string' && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  const token = getSessionToken();
+  const token = await getFreshIdToken();
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
   }
@@ -53,10 +58,15 @@ import type {
   CallAiNoteItem,
   CallAiParticipantConfig,
   CallAnnotationStroke,
+  CallBoardCursor,
   CallChatMessage,
   CallParticipant,
   CallRoomSnapshot,
+  CanvasElement,
+  CanvasViewState,
   DevKey,
+  DiagramRecord,
+  DirectCallMode,
   NoteRecord,
   ProjectRecord,
   WorkspaceSettings,
@@ -73,6 +83,7 @@ import {
   buildFullMeetingWrapUpTranscript,
   createDefaultPersonalAiConfig,
   createEmptyCallRoomSnapshot,
+  createEmptySharedBoardState,
   drawAnnotationsOnCanvasContext,
   formatCallDuration,
   formatCallNoteAsMarkdown,
@@ -80,6 +91,10 @@ import {
   shouldAutoCaptureAiNote,
   undoLastAnnotationByAuthor,
 } from '../utils/callRoomHelpers';
+import { getAssistantProfile } from '../utils/assistantProfileHelpers';
+import { detectAssistantWakeCall } from '../utils/voiceWakeHelpers';
+import { stripMarkdownForSpeech } from '../utils/voiceHelpers';
+import { MeetingCollabBoard } from './MeetingCollabBoard';
 import { ScreenAnnotationOverlay } from './ScreenAnnotationOverlay';
 
 interface LiveCallRoomViewProps {
@@ -88,6 +103,7 @@ interface LiveCallRoomViewProps {
   settings: WorkspaceSettings;
   projects: ProjectRecord[];
   personalNotes: NoteRecord[];
+  sharedContextSummary?: string;
   personalAssistantEnabled: boolean;
   sidebarCollapsed?: boolean;
   headerCollapsed?: boolean;
@@ -117,6 +133,21 @@ interface LiveCallRoomViewProps {
     projectId: number | null,
     prefill?: { title?: string; transcript?: string; autoRun?: boolean }
   ) => void;
+  pendingDirectCall?: { callId: string; mode: DirectCallMode } | null;
+  onPendingDirectCallConsumed?: () => void;
+  onStartDirectCall?: (mode: DirectCallMode) => void;
+  partnerOnline?: boolean;
+  diagrams?: DiagramRecord[];
+  onSaveDiagram?: (
+    id: number,
+    patch: { title?: string; elements?: CanvasElement[]; viewState?: CanvasViewState }
+  ) => Promise<void> | void;
+  onCreateDiagramWithElements?: (
+    title: string,
+    projectId: number | null,
+    elements: CanvasElement[],
+    viewState: CanvasViewState
+  ) => Promise<number | null>;
   onToast: (message: string) => void;
 }
 
@@ -128,6 +159,9 @@ interface PeerConnectionEntry {
   pc: RTCPeerConnection;
   makingOffer: boolean;
   ignoreOffer: boolean;
+  pendingCandidates: RTCIceCandidateInit[];
+  iceRestartTimer: number | null;
+  iceRestartAttempts: number;
 }
 
 interface SpeechRecognitionAlternativeLike {
@@ -159,7 +193,10 @@ const RTC_CONFIG: RTCConfiguration = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' },
   ],
+  iceCandidatePoolSize: 4,
 };
 
 function VideoSurface({
@@ -247,6 +284,7 @@ export function LiveCallRoomView({
   settings,
   projects,
   personalNotes,
+  sharedContextSummary = '',
   personalAssistantEnabled,
   sidebarCollapsed = false,
   headerCollapsed = false,
@@ -257,6 +295,13 @@ export function LiveCallRoomView({
   onSaveNote,
   onAddReminder,
   onOpenMeetingExtraction,
+  pendingDirectCall = null,
+  onPendingDirectCallConsumed,
+  onStartDirectCall,
+  partnerOnline = false,
+  diagrams = [],
+  onSaveDiagram,
+  onCreateDiagramWithElements,
   onToast,
 }: LiveCallRoomViewProps) {
   const myDisplayName = useMemo(
@@ -265,7 +310,7 @@ export function LiveCallRoomView({
   );
 
   // Connection & room state
-  const [wsStatus, setWsStatus] = useState<'disconnected' | 'connecting' | 'connected'>('disconnected');
+  const [wsStatus, setWsStatus] = useState<'disconnected' | 'connecting' | 'reconnecting' | 'connected'>('disconnected');
   const [inCall, setInCall] = useState(false);
   const [myPeerId, setMyPeerId] = useState<string | null>(null);
   const [room, setRoom] = useState<CallRoomSnapshot>(() => createEmptyCallRoomSnapshot('preview'));
@@ -291,20 +336,44 @@ export function LiveCallRoomView({
   // Remote WebRTC media streams keyed by peerId
   const [remoteMediaMap, setRemoteMediaMap] = useState<Record<string, RemotePeerMedia>>({});
 
-  // Opt-in Personal AI Assistant (strictly private Layer-2)
-  const [personalAi, setPersonalAi] = useState<CallAiParticipantConfig>(() =>
-    createDefaultPersonalAiConfig(currentDevSlot, myDisplayName)
+  // Personalized Assistant Identity & Soul profiles (shared Layer 1 metadata; private notes stay isolated)
+  const myAssistantProfile = useMemo(
+    () => getAssistantProfile(settings, currentDevSlot),
+    [settings, currentDevSlot]
   );
+  const partnerDevSlot: DevKey = currentDevSlot === 'dev2' ? 'dev1' : 'dev2';
+  const partnerAssistantProfile = useMemo(
+    () => getAssistantProfile(settings, partnerDevSlot),
+    [settings, partnerDevSlot]
+  );
+  const partnerFullName = partnerDevSlot === 'dev2' ? settings.dev2Name : settings.dev1Name;
+  const partnerFirstName = partnerFullName.split(' ')[0] || (partnerDevSlot === 'dev2' ? 'Yiğit' : 'Erkan');
+
+  // Opt-in Personal AI Assistant (strictly private Layer-2)
+  const [personalAi, setPersonalAi] = useState<CallAiParticipantConfig>(() => ({
+    ...createDefaultPersonalAiConfig(currentDevSlot, myDisplayName),
+    name: myAssistantProfile.name,
+  }));
   const [privateAiNotes, setPrivateAiNotes] = useState<CallAiNoteItem[]>([]);
   const [privateAiMessages, setPrivateAiMessages] = useState<CallChatMessage[]>([]);
   const [generatingNoteFor, setGeneratingNoteFor] = useState<'shared' | 'personal' | null>(null);
   const [askingAi, setAskingAi] = useState(false);
+
+  // Voice output (sequential TTS queue using each assistant's own configured voice) & composer voice input
+  const [autoSpeakAi, setAutoSpeakAi] = useState(true);
+  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+  const [composerListening, setComposerListening] = useState(false);
+  const ttsQueueRef = useRef<CallChatMessage[]>([]);
+  const ttsPlayingRef = useRef(false);
+  const activeTtsAudioRef = useRef<HTMLAudioElement | null>(null);
+  const composerSpeechRef = useRef<SpeechRecognitionLike | null>(null);
 
   // Real-time AI Screen Vision & Collaborative Annotation state
   const [aiScreenVisionEnabled, setAiScreenVisionEnabled] = useState(true);
   const [aiLiveWatchEnabled, setAiLiveWatchEnabled] = useState(false);
   const [analyzingScreen, setAnalyzingScreen] = useState(false);
   const [annotateMode, setAnnotateMode] = useState(false);
+  const [boardCursors, setBoardCursors] = useState<Record<string, CallBoardCursor>>({});
   const [assistantMemoryScope, setAssistantMemoryScope] = useState<'shared' | 'personal'>('shared');
   const [lastEndedMeeting, setLastEndedMeeting] = useState<{
     title: string;
@@ -378,13 +447,20 @@ export function LiveCallRoomView({
   const [savedNoteIds, setSavedNoteIds] = useState<Record<string, boolean>>({});
   const [savedActionNoteIds, setSavedActionNoteIds] = useState<Record<string, boolean>>({});
 
-  // Live Turkish speech-to-text, spotlight pin & side panel tabs
+  // Live Turkish speech-to-text, audio-only call mode, wake-word AI & spotlight pin
+  const [callMode, setCallMode] = useState<'video' | 'audio'>('video');
+  const [wakeWordEnabled, setWakeWordEnabled] = useState(true);
+  const [wakeStatusLabel, setWakeStatusLabel] = useState('');
   const [liveCaptionsOn, setLiveCaptionsOn] = useState(false);
   const [interimCaption, setInterimCaption] = useState('');
+  const wakeWordEnabledRef = useRef(true);
+  const lastTtsEndedAtRef = useRef(0);
+  const lastWakeTriggerAtRef = useRef(0);
+  const handleWakeCommandRef = useRef<((text: string) => void) | null>(null);
   const [sideTab, setSideTab] = useState<'ai' | 'notes' | 'chat' | 'transcript'>('ai');
   const [spotlightPeerId, setSpotlightPeerId] = useState<'local' | string | null>(null);
   const [chatInput, setChatInput] = useState('');
-  const [chatTarget, setChatTarget] = useState<'room' | 'ai_shared' | 'ai_personal'>('room');
+  const [chatTarget, setChatTarget] = useState<'room' | 'ai_shared' | 'ai_personal' | 'ai_partner' | 'ai_dialogue'>('room');
   const [manualTranscriptInput, setManualTranscriptInput] = useState('');
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -392,8 +468,13 @@ export function LiveCallRoomView({
   const wsRef = useRef<WebSocket | null>(null);
   const myPeerIdRef = useRef<string | null>(null);
   const inCallRef = useRef(false);
+  const shouldStayInCallRef = useRef(false);
+  const connectingRef = useRef(false);
   const reconnectTimerRef = useRef<number | null>(null);
+  const reconnectAttemptRef = useRef(0);
+  const lastPongAtRef = useRef(Date.now());
   const pingTimerRef = useRef<number | null>(null);
+  const consumedDirectCallRef = useRef<string | null>(null);
   const peerConnectionsRef = useRef<Map<string, PeerConnectionEntry>>(new Map());
   const micStreamRef = useRef<MediaStream | null>(null);
   const camStreamRef = useRef<MediaStream | null>(null);
@@ -405,15 +486,158 @@ export function LiveCallRoomView({
   const lastAutoSharedCountRef = useRef(0);
   const lastAutoPersonalCountRef = useRef(0);
 
-  // Keep personal AI name synced when user switches dev slot or renames
+  // Keep personal AI name synced with configured Soul profile
   useEffect(() => {
     setPersonalAi((prev) => ({
       ...prev,
       id: `ai_personal_${currentDevSlot}`,
-      name: `${myDisplayName.split(' ')[0] || myDisplayName} Kişisel Asistanı`,
+      name: myAssistantProfile.name,
       ownerDevKey: currentDevSlot,
     }));
-  }, [currentDevSlot, myDisplayName]);
+  }, [currentDevSlot, myAssistantProfile.name]);
+
+  const stopTtsPlayback = useCallback(() => {
+    ttsQueueRef.current = [];
+    ttsPlayingRef.current = false;
+    if (activeTtsAudioRef.current) {
+      try {
+        activeTtsAudioRef.current.pause();
+      } catch {
+        // ignore
+      }
+      activeTtsAudioRef.current = null;
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore
+      }
+    }
+    setSpeakingMsgId(null);
+  }, []);
+
+  const drainTtsQueue = useCallback(async () => {
+    if (ttsPlayingRef.current) return;
+    const next = ttsQueueRef.current.shift();
+    if (!next) return;
+    ttsPlayingRef.current = true;
+    setSpeakingMsgId(next.id);
+
+    const speechText = stripMarkdownForSpeech(next.text.replace(/^👁\s*(\[Canlı Ekran\]\s*)?/, ''), 900);
+    const chosenVoice =
+      next.voice ||
+      (next.ownerDevKey === partnerDevSlot ? partnerAssistantProfile.voice : myAssistantProfile.voice);
+
+    const finish = () => {
+      activeTtsAudioRef.current = null;
+      ttsPlayingRef.current = false;
+      lastTtsEndedAtRef.current = Date.now();
+      setSpeakingMsgId(null);
+      void drainTtsQueue();
+    };
+
+    if (!speechText) {
+      finish();
+      return;
+    }
+
+    try {
+      const resp = await callApiFetch('/api/assistant/tts', {
+        method: 'POST',
+        body: JSON.stringify({
+          text: speechText,
+          voice: chosenVoice,
+          source: next.visibility === 'private' ? 'personal' : 'shared',
+          assistantEnabled: true,
+        }),
+      });
+      const data = (await resp.json()) as { audioBase64?: string; mimeType?: string };
+      if (!resp.ok || !data.audioBase64) throw new Error('TTS unavailable');
+      const audio = new Audio(`data:${data.mimeType || 'audio/wav'};base64,${data.audioBase64}`);
+      activeTtsAudioRef.current = audio;
+      audio.onended = finish;
+      audio.onerror = finish;
+      await audio.play();
+    } catch {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          const utter = new SpeechSynthesisUtterance(speechText);
+          utter.lang = 'tr-TR';
+          utter.onend = finish;
+          utter.onerror = finish;
+          window.speechSynthesis.speak(utter);
+          return;
+        } catch {
+          // ignore
+        }
+      }
+      finish();
+    }
+  }, [myAssistantProfile.voice, partnerAssistantProfile.voice, partnerDevSlot]);
+
+  const enqueueSpeakMessages = useCallback(
+    (items: CallChatMessage[]) => {
+      if (!items.length) return;
+      ttsQueueRef.current.push(...items);
+      void drainTtsQueue();
+    },
+    [drainTtsQueue]
+  );
+
+  const toggleSpeakSingleMessage = useCallback(
+    (msg: CallChatMessage) => {
+      if (speakingMsgId === msg.id) {
+        stopTtsPlayback();
+        return;
+      }
+      stopTtsPlayback();
+      enqueueSpeakMessages([msg]);
+    },
+    [speakingMsgId, stopTtsPlayback, enqueueSpeakMessages]
+  );
+
+  const toggleComposerVoiceInput = useCallback(() => {
+    if (composerListening) {
+      try {
+        composerSpeechRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      composerSpeechRef.current = null;
+      setComposerListening(false);
+      return;
+    }
+    const RecCtor =
+      (window as unknown as { SpeechRecognition?: new () => SpeechRecognitionLike }).SpeechRecognition ||
+      (window as unknown as { webkitSpeechRecognition?: new () => SpeechRecognitionLike }).webkitSpeechRecognition;
+    if (!RecCtor) {
+      onToast('Tarayıcınız sesli dikteyi desteklemiyor.');
+      return;
+    }
+    try {
+      const rec = new RecCtor();
+      rec.lang = 'tr-TR';
+      rec.continuous = false;
+      rec.interimResults = true;
+      rec.onresult = (ev) => {
+        const last = ev.results[ev.results.length - 1];
+        const spoken = last?.[0]?.transcript?.trim() || '';
+        if (spoken) setChatInput(spoken);
+      };
+      rec.onerror = () => setComposerListening(false);
+      rec.onend = () => {
+        composerSpeechRef.current = null;
+        setComposerListening(false);
+      };
+      composerSpeechRef.current = rec;
+      setComposerListening(true);
+      rec.start();
+    } catch {
+      setComposerListening(false);
+      onToast('Mikrofon başlatılamadı.');
+    }
+  }, [composerListening, onToast]);
 
   // Keep inCallRef and notify parent for 3D Studio 'meeting' presence
   useEffect(() => {
@@ -590,7 +814,44 @@ export function LiveCallRoomView({
     }
   }, [syncTracksToPeer]);
 
-  // Create or get RTCPeerConnection for a remote peer (Perfect Negotiation)
+  // Trigger an automatic WebRTC ICE restart offer when P2P path drops
+  const triggerIceRestart = useCallback(
+    async (remotePeerId: string) => {
+      const entry = peerConnectionsRef.current.get(remotePeerId);
+      if (!entry) return;
+      const { pc } = entry;
+      if (pc.connectionState === 'closed' || pc.signalingState === 'closed') return;
+      if (entry.iceRestartAttempts >= 4) return;
+      if (wsRef.current?.readyState !== WebSocket.OPEN) return;
+
+      entry.iceRestartAttempts += 1;
+      try {
+        entry.makingOffer = true;
+        if (typeof pc.restartIce === 'function') {
+          pc.restartIce();
+        }
+        const offer = await pc.createOffer({ iceRestart: true });
+        if ((pc.signalingState as RTCSignalingState) !== 'closed') {
+          await pc.setLocalDescription(offer);
+          if (pc.localDescription) {
+            sendWs({
+              type: 'signal',
+              toPeerId: remotePeerId,
+              signalType: 'offer',
+              payload: pc.localDescription.toJSON(),
+            });
+          }
+        }
+      } catch {
+        // Retry handled by next state transition or reconnect
+      } finally {
+        entry.makingOffer = false;
+      }
+    },
+    [sendWs]
+  );
+
+  // Create or get RTCPeerConnection for a remote peer (Perfect Negotiation + ICE Restart)
   const ensurePeerConnection = useCallback(
     (remotePeerId: string): PeerConnectionEntry => {
       const existing = peerConnectionsRef.current.get(remotePeerId);
@@ -601,8 +862,28 @@ export function LiveCallRoomView({
         pc,
         makingOffer: false,
         ignoreOffer: false,
+        pendingCandidates: [],
+        iceRestartTimer: null,
+        iceRestartAttempts: 0,
       };
       peerConnectionsRef.current.set(remotePeerId, entry);
+
+      const scheduleRestart = (delayMs: number) => {
+        if (entry.iceRestartTimer !== null) return;
+        entry.iceRestartTimer = window.setTimeout(() => {
+          entry.iceRestartTimer = null;
+          if (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'failed' || pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+            void triggerIceRestart(remotePeerId);
+          }
+        }, delayMs);
+      };
+
+      const clearRestartTimer = () => {
+        if (entry.iceRestartTimer !== null) {
+          window.clearTimeout(entry.iceRestartTimer);
+          entry.iceRestartTimer = null;
+        }
+      };
 
       pc.onicecandidate = (ev) => {
         if (ev.candidate) {
@@ -660,8 +941,29 @@ export function LiveCallRoomView({
         };
       };
 
+      pc.oniceconnectionstatechange = () => {
+        if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+          clearRestartTimer();
+          entry.iceRestartAttempts = 0;
+        } else if (pc.iceConnectionState === 'disconnected') {
+          scheduleRestart(1800);
+        } else if (pc.iceConnectionState === 'failed') {
+          clearRestartTimer();
+          void triggerIceRestart(remotePeerId);
+        }
+      };
+
       pc.onconnectionstatechange = () => {
-        if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+        if (pc.connectionState === 'connected') {
+          clearRestartTimer();
+          entry.iceRestartAttempts = 0;
+        } else if (pc.connectionState === 'disconnected') {
+          scheduleRestart(1800);
+        } else if (pc.connectionState === 'failed') {
+          clearRestartTimer();
+          void triggerIceRestart(remotePeerId);
+        } else if (pc.connectionState === 'closed') {
+          clearRestartTimer();
           setRemoteMediaMap((prev) => {
             const next = { ...prev };
             delete next[remotePeerId];
@@ -673,12 +975,16 @@ export function LiveCallRoomView({
       syncTracksToPeer(pc);
       return entry;
     },
-    [sendWs, syncTracksToPeer]
+    [sendWs, syncTracksToPeer, triggerIceRestart]
   );
 
   const closePeerConnection = useCallback((remotePeerId: string) => {
     const entry = peerConnectionsRef.current.get(remotePeerId);
     if (entry) {
+      if (entry.iceRestartTimer !== null) {
+        window.clearTimeout(entry.iceRestartTimer);
+        entry.iceRestartTimer = null;
+      }
       try {
         entry.pc.close();
       } catch {
@@ -700,7 +1006,7 @@ export function LiveCallRoomView({
     }
   }, [closePeerConnection]);
 
-  // Handle incoming WebRTC signaling packet
+  // Handle incoming WebRTC signaling packet (with ICE candidate buffering)
   const handleSignalPacket = useCallback(
     async (fromPeerId: string, signalType: 'offer' | 'answer' | 'ice-candidate', payload: unknown) => {
       const localId = myPeerIdRef.current;
@@ -718,6 +1024,19 @@ export function LiveCallRoomView({
           if (entry.ignoreOffer) return;
 
           await pc.setRemoteDescription(desc);
+
+          // Flush any ICE candidates that arrived before remoteDescription was ready
+          if (entry.pendingCandidates.length > 0) {
+            const queued = entry.pendingCandidates.splice(0, entry.pendingCandidates.length);
+            for (const cand of queued) {
+              try {
+                await pc.addIceCandidate(cand);
+              } catch {
+                // ignore stale candidate
+              }
+            }
+          }
+
           if (desc.type === 'offer') {
             await pc.setLocalDescription();
             if (pc.localDescription) {
@@ -730,8 +1049,15 @@ export function LiveCallRoomView({
             }
           }
         } else if (signalType === 'ice-candidate') {
+          const candidate = payload as RTCIceCandidateInit;
+          if (!pc.remoteDescription) {
+            if (entry.pendingCandidates.length < 64) {
+              entry.pendingCandidates.push(candidate);
+            }
+            return;
+          }
           try {
-            await pc.addIceCandidate(payload as RTCIceCandidateInit);
+            await pc.addIceCandidate(candidate);
           } catch {
             if (!entry.ignoreOffer) {
               // Ignore benign late ICE candidates
@@ -878,6 +1204,7 @@ export function LiveCallRoomView({
       camStreamRef.current = stream;
       setLocalCamStream(stream);
       setCamOn(true);
+      setCallMode('video');
       void refreshDevices();
       syncTracksToAllPeers();
       broadcastLocalMediaState({ camOn: true, cameraStreamId: stream.id });
@@ -931,6 +1258,7 @@ export function LiveCallRoomView({
       }
       screenStreamRef.current = stream;
       setLocalScreenStream(stream);
+      setCallMode('video');
       setScreenOn(true);
       setSpotlightPeerId(null);
       lastVisionFingerprintRef.current = null;
@@ -1047,6 +1375,15 @@ export function LiveCallRoomView({
                 ],
               }));
             }
+            // Hands-free wake-word assistant routing (skip if TTS is speaking or just ended to avoid self-echo)
+            if (
+              wakeWordEnabledRef.current &&
+              !ttsPlayingRef.current &&
+              Date.now() - lastTtsEndedAtRef.current > 2000 &&
+              Date.now() - lastWakeTriggerAtRef.current > 2500
+            ) {
+              handleWakeCommandRef.current?.(text);
+            }
           } else {
             interim += (interim ? ' ' : '') + text;
           }
@@ -1069,33 +1406,84 @@ export function LiveCallRoomView({
       speechRecRef.current = rec;
       setLiveCaptionsOn(true);
       ensureMeetingConnected();
-      onToast('Canlı Türkçe konuşma dökümü açıldı.');
+      onToast('Canlı Türkçe dinleme ve sesli asistan hitabı açıldı.');
     } catch {
       setMediaError('Canlı konuşma dökümü başlatılamadı.');
     }
   }, [liveCaptionsOn, stopLiveCaptions, sendWs, currentDevSlot, myDisplayName, ensureMeetingConnected, onToast]);
 
-  // Connect WebSocket & Join/Start Meeting Room
-  const connectAndJoinRoom = useCallback(async () => {
+  // Connect WebSocket & Join/Start Meeting Room (with reliable auto-reconnect)
+  const connectAndJoinRoom = useCallback(async (isReconnect = false) => {
     if (
-      inCallRef.current ||
+      connectingRef.current ||
       wsRef.current?.readyState === WebSocket.CONNECTING ||
       wsRef.current?.readyState === WebSocket.OPEN
     ) {
       return;
     }
-    setMediaError('');
-    setWsStatus('connecting');
 
-    const idToken = isAuthenticated ? getSessionToken() || '' : '';
+    connectingRef.current = true;
+    shouldStayInCallRef.current = true;
+    if (reconnectTimerRef.current) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    if (!isReconnect) {
+      setMediaError('');
+      reconnectAttemptRef.current = 0;
+    }
+    setWsStatus(isReconnect ? 'reconnecting' : 'connecting');
+
+    let idToken = '';
+    try {
+      idToken = isAuthenticated ? (await getFreshIdToken()) || '' : '';
+    } catch {
+      idToken = '';
+    }
+
+    if (!shouldStayInCallRef.current) {
+      connectingRef.current = false;
+      setWsStatus('disconnected');
+      return;
+    }
 
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${protocol}//${window.location.host}/ws/call`;
 
-    const ws = new WebSocket(wsUrl);
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(wsUrl);
+    } catch {
+      connectingRef.current = false;
+      setWsStatus('reconnecting');
+      const delay = Math.min(8000, Math.round(1000 * Math.pow(1.6, reconnectAttemptRef.current)));
+      reconnectAttemptRef.current += 1;
+      reconnectTimerRef.current = window.setTimeout(() => {
+        if (shouldStayInCallRef.current) void connectAndJoinRoom(true);
+      }, delay);
+      return;
+    }
+
     wsRef.current = ws;
 
+    const scheduleReconnect = () => {
+      if (!shouldStayInCallRef.current || wsRef.current !== ws) return;
+      if (reconnectTimerRef.current) return;
+      setWsStatus('reconnecting');
+      const delay = Math.min(8000, Math.round(1000 * Math.pow(1.6, reconnectAttemptRef.current)));
+      reconnectAttemptRef.current += 1;
+      reconnectTimerRef.current = window.setTimeout(() => {
+        reconnectTimerRef.current = null;
+        if (shouldStayInCallRef.current) {
+          void connectAndJoinRoom(true);
+        }
+      }, delay);
+    };
+
     ws.onopen = () => {
+      connectingRef.current = false;
+      lastPongAtRef.current = Date.now();
+      reconnectAttemptRef.current = 0;
       setWsStatus('connected');
       ws.send(
         JSON.stringify({
@@ -1116,12 +1504,26 @@ export function LiveCallRoomView({
       if (pingTimerRef.current) window.clearInterval(pingTimerRef.current);
       pingTimerRef.current = window.setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'ping' }));
+          // Detect dead/half-open proxy sockets and recycle them immediately
+          if (Date.now() - lastPongAtRef.current > 32000) {
+            try {
+              ws.close();
+            } catch {
+              // ignore
+            }
+            return;
+          }
+          try {
+            ws.send(JSON.stringify({ type: 'ping' }));
+          } catch {
+            // ignore
+          }
         }
-      }, 20000);
+      }, 12000);
     };
 
     ws.onmessage = (event) => {
+      lastPongAtRef.current = Date.now();
       let msg: Record<string, unknown>;
       try {
         msg = JSON.parse(String(event.data)) as Record<string, unknown>;
@@ -1129,17 +1531,31 @@ export function LiveCallRoomView({
         return;
       }
 
+      if (msg.type === 'pong') {
+        return;
+      }
+
       if (msg.type === 'joined' && typeof msg.peerId === 'string' && msg.room) {
+        const wasInCall = isReconnect && inCallRef.current;
+        // Fresh peerId after reconnect: rebuild WebRTC connections cleanly
+        if (myPeerIdRef.current && myPeerIdRef.current !== msg.peerId) {
+          closeAllPeerConnections();
+        }
         myPeerIdRef.current = msg.peerId;
         setMyPeerId(msg.peerId);
         const snap = msg.room as CallRoomSnapshot;
         setRoom(snap);
+        inCallRef.current = true;
         setInCall(true);
+        setMediaError('');
         // Initiate WebRTC connections to existing peers in the room
         for (const p of snap.participants) {
           if (p.peerId !== msg.peerId) {
             ensurePeerConnection(p.peerId);
           }
+        }
+        if (wasInCall) {
+          onToast('Toplantı bağlantısı yeniden kuruldu.');
         }
         return;
       }
@@ -1174,7 +1590,43 @@ export function LiveCallRoomView({
       }
 
       if (msg.type === 'peer:left' && typeof msg.peerId === 'string') {
-        closePeerConnection(msg.peerId);
+        const leftPeerId = msg.peerId;
+        closePeerConnection(leftPeerId);
+        setBoardCursors((prev) => {
+          if (!(leftPeerId in prev)) return prev;
+          const next = { ...prev };
+          delete next[leftPeerId];
+          return next;
+        });
+        return;
+      }
+
+      if (msg.type === 'board:update' && msg.board && typeof msg.board === 'object') {
+        setRoom((prev) => ({
+          ...prev,
+          sharedBoard: msg.board as NonNullable<CallRoomSnapshot['sharedBoard']>,
+        }));
+        return;
+      }
+
+      if (
+        msg.type === 'board:cursor' &&
+        typeof msg.peerId === 'string' &&
+        typeof msg.x === 'number' &&
+        typeof msg.y === 'number'
+      ) {
+        const cursorPeerId = msg.peerId;
+        setBoardCursors((prev) => ({
+          ...prev,
+          [cursorPeerId]: {
+            peerId: cursorPeerId,
+            devKey: msg.devKey === 'dev2' ? 'dev2' : 'dev1',
+            displayName: typeof msg.displayName === 'string' ? msg.displayName : 'Katılımcı',
+            x: msg.x as number,
+            y: msg.y as number,
+            updatedAt: typeof msg.updatedAt === 'number' ? msg.updatedAt : Date.now(),
+          },
+        }));
         return;
       }
 
@@ -1192,18 +1644,28 @@ export function LiveCallRoomView({
       }
     };
 
+    ws.onerror = () => {
+      connectingRef.current = false;
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+    };
+
     ws.onclose = () => {
+      connectingRef.current = false;
       if (pingTimerRef.current) {
         window.clearInterval(pingTimerRef.current);
         pingTimerRef.current = null;
       }
-      setWsStatus('disconnected');
-      if (inCallRef.current && wsRef.current === ws) {
-        reconnectTimerRef.current = window.setTimeout(() => {
-          if (inCallRef.current) {
-            void connectAndJoinRoom();
-          }
-        }, 2500);
+      if (wsRef.current === ws) {
+        wsRef.current = null;
+      }
+      if (shouldStayInCallRef.current) {
+        scheduleReconnect();
+      } else {
+        setWsStatus('disconnected');
       }
     };
   }, [
@@ -1214,13 +1676,70 @@ export function LiveCallRoomView({
     personalAi.noteTakingEnabled,
     ensurePeerConnection,
     closePeerConnection,
+    closeAllPeerConnections,
     handleSignalPacket,
     onToast,
   ]);
 
   useEffect(() => {
-    connectAndJoinRoomRef.current = connectAndJoinRoom;
+    connectAndJoinRoomRef.current = () => connectAndJoinRoom(false);
   }, [connectAndJoinRoom]);
+
+  // Keep wakeWordEnabled ref synced
+  useEffect(() => {
+    wakeWordEnabledRef.current = wakeWordEnabled;
+  }, [wakeWordEnabled]);
+
+  // Auto-join room with mic (and camera if video) when a direct call is accepted
+  useEffect(() => {
+    if (!pendingDirectCall) return;
+    if (consumedDirectCallRef.current === pendingDirectCall.callId) return;
+    consumedDirectCallRef.current = pendingDirectCall.callId;
+    onPendingDirectCallConsumed?.();
+
+    const startDirectMedia = async () => {
+      setCallMode(pendingDirectCall.mode === 'audio' ? 'audio' : 'video');
+      await connectAndJoinRoom(false);
+      if (!micStreamRef.current) {
+        await handleToggleMic();
+      }
+      if (pendingDirectCall.mode === 'video' && !camStreamRef.current) {
+        await handleToggleCam();
+      }
+      if (pendingDirectCall.mode === 'audio' && !liveCaptionsOn) {
+        handleToggleLiveCaptions();
+      }
+    };
+    void startDirectMedia();
+  }, [pendingDirectCall, onPendingDirectCallConsumed, connectAndJoinRoom, handleToggleMic, handleToggleCam, liveCaptionsOn, handleToggleLiveCaptions]);
+
+  // Immediate reconnect when network returns or tab regains focus during an active call
+  useEffect(() => {
+    const tryImmediateReconnect = () => {
+      if (!shouldStayInCallRef.current) return;
+      const state = wsRef.current?.readyState;
+      if (state !== WebSocket.OPEN && state !== WebSocket.CONNECTING) {
+        reconnectAttemptRef.current = 0;
+        void connectAndJoinRoom(true);
+      } else if (state === WebSocket.OPEN) {
+        // Also gently recover any stalled WebRTC connections
+        for (const [peerId, entry] of peerConnectionsRef.current.entries()) {
+          if (entry.pc.iceConnectionState === 'disconnected' || entry.pc.iceConnectionState === 'failed') {
+            void triggerIceRestart(peerId);
+          }
+        }
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') tryImmediateReconnect();
+    };
+    window.addEventListener('online', tryImmediateReconnect);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('online', tryImmediateReconnect);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [connectAndJoinRoom, triggerIceRestart]);
 
   const handleLeaveRoom = useCallback(() => {
     const compiledTranscript = buildFullMeetingWrapUpTranscript(
@@ -1243,6 +1762,8 @@ export function LiveCallRoomView({
       });
     }
 
+    shouldStayInCallRef.current = false;
+    connectingRef.current = false;
     inCallRef.current = false;
     setInCall(false);
     setAnnotateMode(false);
@@ -1292,6 +1813,8 @@ export function LiveCallRoomView({
   // Cleanup everything on unmount
   useEffect(() => {
     return () => {
+      shouldStayInCallRef.current = false;
+      connectingRef.current = false;
       inCallRef.current = false;
       if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
       if (pingTimerRef.current) window.clearInterval(pingTimerRef.current);
@@ -1323,9 +1846,15 @@ export function LiveCallRoomView({
       }
       if (audioRafRef.current !== null) cancelAnimationFrame(audioRafRef.current);
       audioCtxRef.current?.close().catch(() => {});
+      stopTtsPlayback();
+      try {
+        composerSpeechRef.current?.stop();
+      } catch {
+        // ignore
+      }
       onCallActiveChange(false);
     };
-  }, [onCallActiveChange]);
+  }, [onCallActiveChange, stopTtsPlayback]);
 
   // Unified Personal Digital Assistant Controls (each dev controls ONLY their own Digital Assistant)
   const myAssistantInRoom =
@@ -1438,6 +1967,78 @@ export function LiveCallRoomView({
     }));
     sendWs({ type: 'annotation:clear' });
   }, [sendWs]);
+
+  // Real-time collaborative meeting Diagram Board handlers (no screen share required!)
+  const handleToggleSharedBoard = useCallback(
+    (open: boolean) => {
+      const nowIso = new Date().toISOString();
+      setRoom((prev) => {
+        const prevBoard = prev.sharedBoard ?? createEmptySharedBoardState();
+        return {
+          ...prev,
+          sharedBoard: {
+            ...prevBoard,
+            open,
+            version: prevBoard.version + 1,
+            updatedByPeerId: myPeerId ?? 'local',
+            updatedByName: myDisplayName,
+            updatedAt: nowIso,
+          },
+        };
+      });
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        sendWs({ type: 'board:open', open });
+      }
+      if (open) {
+        onToast('Ortak Diyagram Tahtası açıldı — ekran paylaşımı olmadan birlikte çizebilirsiniz.');
+      }
+    },
+    [myPeerId, myDisplayName, sendWs, onToast]
+  );
+
+  const handleSyncSharedBoard = useCallback(
+    (patch: { diagramId?: number | null; title?: string; elements: CanvasElement[] }) => {
+      const nowIso = new Date().toISOString();
+      setRoom((prev) => {
+        const prevBoard = prev.sharedBoard ?? createEmptySharedBoardState();
+        return {
+          ...prev,
+          sharedBoard: {
+            ...prevBoard,
+            open: true,
+            diagramId: patch.diagramId !== undefined ? patch.diagramId : prevBoard.diagramId,
+            title: patch.title !== undefined && patch.title ? patch.title : prevBoard.title,
+            elements: patch.elements,
+            version: prevBoard.version + 1,
+            updatedByPeerId: myPeerId ?? 'local',
+            updatedByName: myDisplayName,
+            updatedAt: nowIso,
+          },
+        };
+      });
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        sendWs({
+          type: 'board:sync',
+          diagramId: patch.diagramId,
+          title: patch.title,
+          elements: patch.elements,
+        });
+      }
+    },
+    [myPeerId, myDisplayName, sendWs]
+  );
+
+  const handleSendBoardCursor = useCallback(
+    (point: { x: number; y: number }) => {
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        sendWs({ type: 'board:cursor', x: point.x, y: point.y });
+      }
+    },
+    [sendWs]
+  );
+
+  const sharedBoardState = room.sharedBoard ?? createEmptySharedBoardState();
+  const sharedBoardCursorList = useMemo(() => Object.values(boardCursors), [boardCursors]);
 
   const selectedProject = useMemo(
     () => projects.find((p) => p.id === selectedProjectId) ?? null,
@@ -1661,10 +2262,91 @@ export function LiveCallRoomView({
         return;
       }
 
+      // Assistant-to-Assistant Dialogue (Atlas <-> Nova)
+      if (chatTarget === 'ai_dialogue') {
+        if (wsRef.current?.readyState === WebSocket.OPEN) {
+          sendWs({
+            type: 'chat:send',
+            id: msgId,
+            text: `[${myAssistantProfile.name} ↔ ${partnerAssistantProfile.name}] ${text}`,
+          });
+        } else {
+          setRoom((prev) => ({
+            ...prev,
+            messages: appendUniqueMessage(prev.messages, {
+              id: msgId,
+              senderId: myPeerId ?? 'local',
+              senderName: myDisplayName,
+              senderType: 'human',
+              visibility: 'room',
+              text: `[${myAssistantProfile.name} ↔ ${partnerAssistantProfile.name}] ${text}`,
+              createdAt: new Date().toISOString(),
+            }),
+          }));
+        }
+
+        const capturedFrame = aiScreenVisionEnabled ? captureActiveScreenFrame() : null;
+        setAskingAi(true);
+        try {
+          const res = await callApiFetch('/api/call/ai-dialogue', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              topic: text,
+              turns: 3,
+              dev1Name: settings.dev1Name,
+              dev2Name: settings.dev2Name,
+              devKey: currentDevSlot,
+              dev1Assistant: getAssistantProfile(settings, 'dev1'),
+              dev2Assistant: getAssistantProfile(settings, 'dev2'),
+              transcript: buildCallTranscriptText(room.transcript, room.messages),
+              sharedContext: sharedContextSummary || undefined,
+              screenFrameBase64: capturedFrame?.base64,
+              screenFrameMimeType: capturedFrame?.mimeType,
+              projectTitle: selectedProject?.title,
+            }),
+          });
+          const data = (await res.json()) as { messages?: CallChatMessage[]; error?: string };
+          if (!res.ok || !data.messages?.length) {
+            onToast(data.error || 'Asistan diyaloğu oluşturulamadı.');
+            return;
+          }
+          setRoom((prev) => ({
+            ...prev,
+            messages: data.messages!.reduce((acc, m) => appendUniqueMessage(acc, m), prev.messages),
+          }));
+          if (autoSpeakAi) {
+            enqueueSpeakMessages(data.messages);
+          }
+        } catch {
+          onToast('Asistanlar arası iletişime ulaşılamadı.');
+        } finally {
+          setAskingAi(false);
+        }
+        return;
+      }
+
+      const isPartnerTarget = chatTarget === 'ai_partner';
       const role = chatTarget === 'ai_personal' ? 'personal' : 'shared';
+      const targetSlot: DevKey = isPartnerTarget ? partnerDevSlot : currentDevSlot;
+      const targetProfile = isPartnerTarget ? partnerAssistantProfile : myAssistantProfile;
+
       if (role === 'shared') {
         if (wsRef.current?.readyState === WebSocket.OPEN) {
-          sendWs({ type: 'chat:send', id: msgId, text: `@${personalAi.name} ${text}` });
+          sendWs({ type: 'chat:send', id: msgId, text: `@${targetProfile.name} ${text}` });
+        } else {
+          setRoom((prev) => ({
+            ...prev,
+            messages: appendUniqueMessage(prev.messages, {
+              id: msgId,
+              senderId: myPeerId ?? 'local',
+              senderName: myDisplayName,
+              senderType: 'human',
+              visibility: 'room',
+              text: `@${targetProfile.name} ${text}`,
+              createdAt: new Date().toISOString(),
+            }),
+          }));
         }
       } else {
         setPrivateAiMessages((prev) =>
@@ -1689,7 +2371,7 @@ export function LiveCallRoomView({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             role,
-            aiName: personalAi.name,
+            aiName: targetProfile.name,
             question: text,
             transcript: buildCallTranscriptText(room.transcript, room.messages),
             screenFrameBase64: capturedFrame?.base64,
@@ -1698,6 +2380,10 @@ export function LiveCallRoomView({
             dev1Name: settings.dev1Name,
             dev2Name: settings.dev2Name,
             devKey: currentDevSlot,
+            targetAssistantSlot: targetSlot,
+            speakerName: myDisplayName,
+            assistantProfile: targetProfile,
+            sharedContext: sharedContextSummary || undefined,
             projectTitle: selectedProject?.title,
             personalContext: role === 'personal' ? personalContextSummary : undefined,
           }),
@@ -1715,6 +2401,9 @@ export function LiveCallRoomView({
             messages: appendUniqueMessage(prev.messages, data.message!),
           }));
         }
+        if (autoSpeakAi) {
+          enqueueSpeakMessages([data.message]);
+        }
       } catch {
         onToast('Asistana ulaşırken bir hata oluştu.');
       } finally {
@@ -1728,19 +2417,140 @@ export function LiveCallRoomView({
       myPeerId,
       myDisplayName,
       currentDevSlot,
-      personalAi.name,
-      room.sharedAi.name,
+      partnerDevSlot,
+      myAssistantProfile,
+      partnerAssistantProfile,
+      settings,
+      sharedContextSummary,
       room.transcript,
       room.messages,
       aiScreenVisionEnabled,
       captureActiveScreenFrame,
-      settings.dev1Name,
-      settings.dev2Name,
       selectedProject,
       personalContextSummary,
+      autoSpeakAi,
+      enqueueSpeakMessages,
       onToast,
     ]
   );
+
+  // Hands-free voice wake-word handler: calling "Atlas", "Nova", or both triggers spoken AI responses
+  useEffect(() => {
+    handleWakeCommandRef.current = (spokenText: string) => {
+      if (askingAi) return;
+      const match = detectAssistantWakeCall(
+        spokenText,
+        myAssistantProfile.name,
+        partnerAssistantProfile.name
+      );
+      if (!match) return;
+
+      lastWakeTriggerAtRef.current = Date.now();
+      const targetName =
+        match.target === 'ai_dialogue'
+          ? `${myAssistantProfile.name} ↔ ${partnerAssistantProfile.name}`
+          : match.target === 'ai_partner'
+            ? partnerAssistantProfile.name
+            : myAssistantProfile.name;
+
+      setWakeStatusLabel(`${targetName} yanıtlıyor...`);
+      onToast(`${targetName} sesli olarak çağrıldı.`);
+      setAskingAi(true);
+
+      const capturedFrame = aiScreenVisionEnabled ? captureActiveScreenFrame() : null;
+
+      void (async () => {
+        try {
+          if (match.target === 'ai_dialogue') {
+            const res = await callApiFetch('/api/call/ai-dialogue', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                topic: match.query,
+                turns: 2,
+                dev1Name: settings.dev1Name,
+                dev2Name: settings.dev2Name,
+                devKey: currentDevSlot,
+                dev1Assistant: getAssistantProfile(settings, 'dev1'),
+                dev2Assistant: getAssistantProfile(settings, 'dev2'),
+                transcript: buildCallTranscriptText(room.transcript, room.messages),
+                sharedContext: sharedContextSummary || undefined,
+                screenFrameBase64: capturedFrame?.base64,
+                screenFrameMimeType: capturedFrame?.mimeType,
+                projectTitle: selectedProject?.title,
+              }),
+            });
+            const data = (await res.json()) as { messages?: CallChatMessage[]; error?: string };
+            if (res.ok && data.messages?.length) {
+              setRoom((prev) => ({
+                ...prev,
+                messages: data.messages!.reduce((acc, m) => appendUniqueMessage(acc, m), prev.messages),
+              }));
+              enqueueSpeakMessages(data.messages);
+            } else if (data.error) {
+              onToast(data.error);
+            }
+          } else {
+            const isPartner = match.target === 'ai_partner';
+            const targetSlot: DevKey = isPartner ? partnerDevSlot : currentDevSlot;
+            const targetProfile = isPartner ? partnerAssistantProfile : myAssistantProfile;
+            const res = await callApiFetch('/api/call/ai-ask', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                role: 'shared',
+                aiName: targetProfile.name,
+                question: match.query,
+                transcript: buildCallTranscriptText(room.transcript, room.messages),
+                screenFrameBase64: capturedFrame?.base64,
+                screenFrameMimeType: capturedFrame?.mimeType,
+                visionMode: 'ask',
+                dev1Name: settings.dev1Name,
+                dev2Name: settings.dev2Name,
+                devKey: currentDevSlot,
+                targetAssistantSlot: targetSlot,
+                speakerName: myDisplayName,
+                assistantProfile: targetProfile,
+                sharedContext: sharedContextSummary || undefined,
+                projectTitle: selectedProject?.title,
+              }),
+            });
+            const data = (await res.json()) as { message?: CallChatMessage; error?: string };
+            if (res.ok && data.message) {
+              setRoom((prev) => ({
+                ...prev,
+                messages: appendUniqueMessage(prev.messages, data.message!),
+              }));
+              enqueueSpeakMessages([data.message]);
+            } else if (data.error) {
+              onToast(data.error);
+            }
+          }
+        } catch {
+          onToast('Sesli asistan yanıtı alınamadı.');
+        } finally {
+          setAskingAi(false);
+          setWakeStatusLabel('');
+        }
+      })();
+    };
+  }, [
+    askingAi,
+    myAssistantProfile,
+    partnerAssistantProfile,
+    aiScreenVisionEnabled,
+    captureActiveScreenFrame,
+    settings,
+    currentDevSlot,
+    partnerDevSlot,
+    myDisplayName,
+    room.transcript,
+    room.messages,
+    sharedContextSummary,
+    selectedProject,
+    enqueueSpeakMessages,
+    onToast,
+  ]);
 
   // Manual transcript line entry (works even without microphone!)
   const handleAddManualTranscript = useCallback(
@@ -2119,10 +2929,33 @@ export function LiveCallRoomView({
             ))}
           </select>
 
+          {onStartDirectCall && !inCall && (
+            <div className="inline-flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => onStartDirectCall('audio')}
+                title={`Sesli Ara${partnerOnline ? ' (çevrimiçi)' : ''}`}
+                className="inline-flex items-center gap-1.5 h-9 px-3 rounded-[10px] border border-[var(--line)] bg-[var(--surface)] hover:border-emerald-500 hover:text-emerald-600 text-[var(--ink-2)] text-xs font-semibold transition-colors whitespace-nowrap"
+              >
+                <Phone className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
+                <span className="hidden lg:inline">Sesli Ara</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onStartDirectCall('video')}
+                title={`Görüntülü Ara${partnerOnline ? ' (çevrimiçi)' : ''}`}
+                className="inline-flex items-center gap-1.5 h-9 px-3 rounded-[10px] border border-[var(--line)] bg-[var(--surface)] hover:border-[var(--accent)] hover:text-[var(--accent)] text-[var(--ink-2)] text-xs font-semibold transition-colors whitespace-nowrap"
+              >
+                <Video className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+                <span className="hidden lg:inline">Görüntülü Ara</span>
+              </button>
+            </div>
+          )}
+
           {!inCall ? (
             <button
               type="button"
-              onClick={() => void connectAndJoinRoom()}
+              onClick={() => void connectAndJoinRoom(false)}
               disabled={wsStatus === 'connecting'}
               className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[10px] bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors disabled:opacity-60 whitespace-nowrap shrink-0"
             >
@@ -2147,6 +2980,28 @@ export function LiveCallRoomView({
           )}
         </div>
       </section>
+
+      {wsStatus === 'reconnecting' && (
+        <div
+          role="status"
+          className="rounded-[12px] border border-amber-500/40 bg-amber-500/12 px-4 py-2 text-xs font-medium text-amber-800 dark:text-amber-200 flex items-center justify-between gap-3"
+        >
+          <span className="inline-flex items-center gap-2">
+            <RefreshCw className="h-3.5 w-3.5 animate-spin shrink-0" aria-hidden="true" />
+            <span>Bağlantı koptu — otomatik olarak yeniden bağlanılıyor...</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              reconnectAttemptRef.current = 0;
+              void connectAndJoinRoom(true);
+            }}
+            className="rounded-lg border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 px-2.5 py-1 text-[11px] font-semibold transition-colors shrink-0"
+          >
+            Şimdi Bağlan
+          </button>
+        </div>
+      )}
 
       {mediaError && (
         <div
@@ -2178,11 +3033,13 @@ export function LiveCallRoomView({
             <div className="flex items-center gap-2 min-w-0 truncate">
               <Monitor className="h-3.5 w-3.5 text-[#ff7a45] shrink-0" aria-hidden="true" />
               <span className="font-semibold text-white truncate">
-                {activeScreenShare
-                  ? activeScreenShare.ownerName
-                  : pinnedCameraSpotlight
-                    ? `Sabitlenen Kamera · ${pinnedCameraSpotlight.name}`
-                    : 'Ana Sunum & Ekran Paylaşım Sahnesi'}
+                {sharedBoardState.open
+                  ? `Ortak Diyagram Tahtası · ${sharedBoardState.title}`
+                  : activeScreenShare
+                    ? activeScreenShare.ownerName
+                    : pinnedCameraSpotlight
+                      ? `Sabitlenen Kamera · ${pinnedCameraSpotlight.name}`
+                      : 'Ana Sunum & Ekran Paylaşım Sahnesi'}
               </span>
               <span className="text-slate-500" aria-hidden="true">·</span>
               <span className="text-slate-400 tabular-nums whitespace-nowrap">
@@ -2192,7 +3049,7 @@ export function LiveCallRoomView({
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
-              {pinnedCameraSpotlight && !activeScreenShare && (
+              {pinnedCameraSpotlight && !activeScreenShare && !sharedBoardState.open && (
                 <button
                   type="button"
                   onClick={() => setSpotlightPeerId(null)}
@@ -2203,13 +3060,55 @@ export function LiveCallRoomView({
               )}
               <button
                 type="button"
+                onClick={() => handleToggleSharedBoard(!sharedBoardState.open)}
+                aria-pressed={sharedBoardState.open}
+                title="Ekran paylaşımı olmadan eş zamanlı diyagram tahtasını aç/kapat"
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  sharedBoardState.open
+                    ? 'bg-[#0F62FE] text-white'
+                    : 'bg-white/10 text-slate-200 hover:bg-white/15'
+                }`}
+              >
+                <PenTool className="h-3 w-3" aria-hidden="true" />
+                <span className="hidden sm:inline">
+                  {sharedBoardState.open ? 'Tahtayı Kapat' : 'Diyagram Tahtası'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !wakeWordEnabled;
+                  setWakeWordEnabled(next);
+                  if (next && !liveCaptionsOn && micOn) {
+                    handleToggleLiveCaptions();
+                  }
+                  onToast(
+                    next
+                      ? `Sesli hitap açık: "${myAssistantProfile.name}" veya "${partnerAssistantProfile.name}" diyebilirsiniz.`
+                      : 'Sesli hitap (wake-word) kapatıldı.'
+                  );
+                }}
+                title={`Adını söyleyerek asistanı çağır (${myAssistantProfile.name} / ${partnerAssistantProfile.name})`}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  wakeWordEnabled
+                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35'
+                    : 'bg-white/10 text-slate-300 hover:bg-white/15'
+                }`}
+              >
+                <Bot className="h-3 w-3" aria-hidden="true" />
+                <span className="hidden md:inline">
+                  {wakeStatusLabel || (wakeWordEnabled ? `${myAssistantProfile.name} / ${partnerAssistantProfile.name}` : 'Sesli Hitap')}
+                </span>
+              </button>
+              <button
+                type="button"
                 onClick={() => openWrapUpWithLiveData(false)}
                 className="inline-flex items-center gap-1 rounded-md bg-white/10 hover:bg-white/15 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition-colors whitespace-nowrap"
               >
                 <Wand2 className="h-3 w-3 text-[#ff7a45]" aria-hidden="true" />
                 <span className="hidden sm:inline">Akıllı Çıkarım</span>
               </button>
-              {(activeScreenShare || pinnedCameraSpotlight) && (
+              {(activeScreenShare || pinnedCameraSpotlight || sharedBoardState.open) && (
                 <button
                   type="button"
                   onClick={() => spotlightStageRef.current?.requestFullscreen?.().catch(() => {})}
@@ -2219,8 +3118,25 @@ export function LiveCallRoomView({
                   <Maximize2 className="h-3 w-3" aria-hidden="true" />
                 </button>
               )}
-              <span className="hidden xl:inline text-[11px] font-mono text-slate-400 whitespace-nowrap">
-                {wsStatus === 'connected' ? 'P2P · WS Aktif' : 'Hazırlık'}
+              <span
+                className={`hidden xl:inline-flex items-center gap-1.5 text-[11px] font-mono whitespace-nowrap ${
+                  wsStatus === 'connected'
+                    ? 'text-emerald-400'
+                    : wsStatus === 'reconnecting'
+                      ? 'text-amber-300'
+                      : 'text-slate-400'
+                }`}
+              >
+                {wsStatus === 'reconnecting' && <RefreshCw className="h-3 w-3 animate-spin" aria-hidden="true" />}
+                <span>
+                  {wsStatus === 'connected'
+                    ? 'P2P · Bağlı'
+                    : wsStatus === 'reconnecting'
+                      ? 'Yeniden bağlanıyor...'
+                      : wsStatus === 'connecting'
+                        ? 'Bağlanıyor...'
+                        : 'Hazırlık'}
+                </span>
               </span>
             </div>
           </div>
@@ -2265,7 +3181,28 @@ export function LiveCallRoomView({
 
           {/* HUGE MAIN CANVAS AREA */}
           <div className="flex-1 min-h-[290px] lg:min-h-0 relative flex flex-col items-center justify-center overflow-hidden bg-[#0b0f1b]">
-            {activeScreenShare ? (
+            {sharedBoardState.open ? (
+              <MeetingCollabBoard
+                board={sharedBoardState}
+                cursors={sharedBoardCursorList}
+                diagrams={diagrams}
+                selectedProjectId={selectedProjectId}
+                myPeerId={myPeerId}
+                onSyncBoard={handleSyncSharedBoard}
+                onCursorMove={handleSendBoardCursor}
+                onSaveExisting={async (id, patch) => {
+                  if (onSaveDiagram) {
+                    await onSaveDiagram(id, patch);
+                  }
+                }}
+                onSaveAsNew={async (title, projectId, elements, viewState) => {
+                  if (!onCreateDiagramWithElements) return null;
+                  return await onCreateDiagramWithElements(title, projectId, elements, viewState);
+                }}
+                onClose={() => handleToggleSharedBoard(false)}
+                onToast={onToast}
+              />
+            ) : activeScreenShare ? (
               <div className="absolute inset-0 bg-[#05070e] flex items-center justify-center">
                 <VideoSurface
                   key={activeScreenShare.stream.id}
@@ -2361,6 +3298,115 @@ export function LiveCallRoomView({
                   </div>
                 )}
               </div>
+            ) : callMode === 'audio' && inCall ? (
+              /* Focused Audio-Only Voice Call Stage */
+              <div
+                className="w-full h-full flex flex-col items-center justify-center p-6 text-center relative gap-6"
+                style={{
+                  backgroundImage:
+                    'radial-gradient(rgba(16,185,129,0.12) 1px, transparent 1px)',
+                  backgroundSize: '26px 26px',
+                }}
+              >
+                <div className="space-y-1">
+                  <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-400">
+                    <Phone className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Sesli Görüşme</span>
+                  </div>
+                  <div className="font-mono text-2xl font-bold text-white tabular-nums">
+                    {formatCallDuration(elapsedSec)}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-center gap-6 sm:gap-8">
+                  <div className="flex flex-col items-center gap-2">
+                    <div
+                      className={`relative rounded-full p-1 transition-all ${
+                        localMicLevel > 0.14 ? 'ring-4 ring-emerald-400/50 scale-105' : 'ring-1 ring-white/15'
+                      }`}
+                    >
+                      <img
+                        src={currentDevSlot === 'dev2' ? settings.dev2AvatarUrl || AVATAR_DEV2 : settings.dev1AvatarUrl || AVATAR_DEV1}
+                        alt={myDisplayName}
+                        referrerPolicy="no-referrer"
+                        className="h-20 w-20 sm:h-24 sm:w-24 rounded-full object-cover"
+                      />
+                    </div>
+                    <div className="text-xs font-semibold text-white">{myDisplayName} (Sen)</div>
+                    <div className="text-[11px] text-slate-400">{micOn ? 'Mikrofon açık' : 'Sessiz'}</div>
+                  </div>
+
+                  {room.participants
+                    .filter((p) => p.peerId !== myPeerId)
+                    .map((p) => (
+                      <div key={p.peerId} className="flex flex-col items-center gap-2">
+                        <div className="relative rounded-full p-1 ring-2 ring-emerald-400/40">
+                          <img
+                            src={p.devKey === 'dev2' ? settings.dev2AvatarUrl || AVATAR_DEV2 : settings.dev1AvatarUrl || AVATAR_DEV1}
+                            alt={p.displayName}
+                            referrerPolicy="no-referrer"
+                            className="h-20 w-20 sm:h-24 sm:w-24 rounded-full object-cover"
+                          />
+                        </div>
+                        <div className="text-xs font-semibold text-white">{p.displayName}</div>
+                        <div className="text-[11px] text-slate-400">{p.micOn ? 'Konuşuyor / Açık' : 'Sessiz'}</div>
+                      </div>
+                    ))}
+
+                  <div className="flex flex-col items-center gap-2">
+                    <div className="h-16 w-16 sm:h-20 sm:w-20 rounded-full bg-white/[0.06] border border-[#ff7a45]/40 flex items-center justify-center">
+                      <Bot className="h-7 w-7 text-[#ff7a45]" aria-hidden="true" />
+                    </div>
+                    <div className="text-xs font-semibold text-white">
+                      {myAssistantProfile.name} &amp; {partnerAssistantProfile.name}
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      {wakeWordEnabled ? 'Adını söyleyerek seslen' : 'Sesli hitap kapalı'}
+                    </div>
+                  </div>
+                </div>
+
+                <p className="max-w-md text-[11.5px] text-slate-300 bg-white/[0.06] border border-white/10 rounded-xl px-3.5 py-2 leading-relaxed">
+                  Konuşurken <strong>“{myAssistantProfile.name}, …”</strong> veya <strong>“{partnerAssistantProfile.name}, …”</strong> diyerek asistanlardan sesli yanıt alabilirsiniz.
+                </p>
+
+                <div className="flex flex-wrap items-center justify-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleCam()}
+                    className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[10px] bg-white/10 hover:bg-white/15 border border-white/15 text-white text-xs font-semibold transition-colors"
+                  >
+                    <Video className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Görüntüyü Aç</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleSharedBoard(true)}
+                    className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[10px] bg-[#0F62FE] hover:bg-blue-700 text-white text-xs font-semibold transition-colors"
+                  >
+                    <PenTool className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Diyagram Tahtası</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleScreen()}
+                    className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[10px] bg-white/10 hover:bg-white/15 border border-white/15 text-white text-xs font-semibold transition-colors"
+                  >
+                    <Monitor className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Ekran Paylaş</span>
+                  </button>
+                  {!liveCaptionsOn && (
+                    <button
+                      type="button"
+                      onClick={handleToggleLiveCaptions}
+                      className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[10px] bg-emerald-600/80 hover:bg-emerald-600 text-white text-xs font-semibold transition-colors"
+                    >
+                      <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Asistan Dinlemeyi Aç</span>
+                    </button>
+                  )}
+                </div>
+              </div>
             ) : (
               /* Clean Architectural Empty Screen-Share Stage */
               <div
@@ -2380,10 +3426,36 @@ export function LiveCallRoomView({
                       Ekran Paylaşımı ve Ana Sahne
                     </h2>
                     <p className="text-xs sm:text-[13px] text-slate-400 leading-relaxed">
-                      Kodunuzu, grafiğinizi veya tarayıcı pencerenizi paylaştığınızda burada görünür ve yapay zeka asistanı ekranı canlı görebilir.
+                      Kodunuzu, grafiğinizi veya tarayıcı pencerenizi paylaşabilir ya da doğrudan yalnızca sesli görüşme başlatabilirsiniz.
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                    {!inCall && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCallMode('audio');
+                          void (async () => {
+                            await connectAndJoinRoom(false);
+                            if (!micStreamRef.current) await handleToggleMic();
+                            if (!liveCaptionsOn) handleToggleLiveCaptions();
+                          })();
+                        }}
+                        disabled={wsStatus === 'connecting'}
+                        className="inline-flex items-center gap-2 h-10 px-4 rounded-[11px] bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors"
+                      >
+                        <Phone className="h-4 w-4" aria-hidden="true" />
+                        <span>Sesli Görüşme Başlat</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSharedBoard(true)}
+                      className="inline-flex items-center gap-2 h-10 px-4 rounded-[11px] bg-[#0F62FE] hover:bg-blue-700 text-white text-xs font-semibold transition-colors"
+                    >
+                      <PenTool className="h-4 w-4" aria-hidden="true" />
+                      <span>Diyagram Tahtasını Aç</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => void handleToggleScreen()}
@@ -2395,7 +3467,10 @@ export function LiveCallRoomView({
                     {!inCall && (
                       <button
                         type="button"
-                        onClick={() => void connectAndJoinRoom()}
+                        onClick={() => {
+                          setCallMode('video');
+                          void connectAndJoinRoom(false);
+                        }}
                         disabled={wsStatus === 'connecting'}
                         className="inline-flex items-center gap-2 h-10 px-4 rounded-[11px] bg-white/10 hover:bg-white/15 border border-white/15 text-white text-xs font-semibold transition-colors"
                       >
@@ -2409,7 +3484,7 @@ export function LiveCallRoomView({
             )}
 
             {/* Compact Live AI Participant Status Bar Floating Cleanly Inside Bottom of Main Canvas (when AI included) */}
-            {activeAiCount > 0 && (
+            {activeAiCount > 0 && !sharedBoardState.open && (
               <div className="absolute bottom-3 left-3 right-3 z-20 flex flex-wrap items-center justify-between gap-2 rounded-[12px] bg-[#13182b]/90 backdrop-blur-md border border-white/12 px-3 py-2 text-[11.5px]">
                 <div className="flex flex-wrap items-center gap-2.5 min-w-0">
                   {myAssistantInRoom && (
@@ -2944,20 +4019,53 @@ export function LiveCallRoomView({
                   )}
                 </div>
 
-                {/* Partner's Digital Assistant Read-Only Presence Info */}
-                {primaryRemotePeer?.personalAiActive && (
-                  <div className="rounded-[11px] border border-[var(--line)] bg-[var(--surface-2)]/60 px-3 py-2 flex items-center justify-between gap-2 text-[11.5px] text-[var(--ink-2)]">
-                    <span className="inline-flex items-center gap-1.5 truncate">
-                      <Bot className="h-3.5 w-3.5 text-[var(--accent)] shrink-0" aria-hidden="true" />
-                      <span className="truncate">
-                        {primaryRemotePeer.displayName.split(' ')[0]} Dijital Asistanı odada
-                      </span>
-                    </span>
-                    <span className="text-[10.5px] text-[var(--muted)] shrink-0">
-                      {primaryRemotePeer.personalAiTakingNotes ? 'Not alıyor' : 'Dinlemede'}
+                {/* Partner's Digital Assistant Card (Directly reachable in shared meetings) */}
+                <div className="rounded-[13px] border border-[var(--line)] bg-[var(--surface-2)]/60 p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div className="h-8 w-8 rounded-full bg-[var(--accent)]/15 text-[var(--accent)] flex items-center justify-center shrink-0">
+                        <Bot className="h-4 w-4" aria-hidden="true" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-[var(--ink)] truncate">
+                          {partnerAssistantProfile.name} ({partnerFirstName})
+                        </div>
+                        <div className="text-[10.5px] text-[var(--muted)] truncate">
+                          {partnerAssistantProfile.role} · Ses: {partnerAssistantProfile.voice}
+                        </div>
+                      </div>
+                    </div>
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[var(--surface)] border border-[var(--line)] text-[var(--muted)] shrink-0">
+                      {primaryRemotePeer?.personalAiActive
+                        ? primaryRemotePeer.personalAiTakingNotes
+                          ? 'Not alıyor'
+                          : 'Odada'
+                        : 'Hazır'}
                     </span>
                   </div>
-                )}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setChatTarget('ai_partner');
+                        setSideTab('chat');
+                      }}
+                      className="h-8 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-2 text-[11px] font-semibold text-[var(--ink)] hover:border-[var(--accent)] truncate"
+                    >
+                      {partnerAssistantProfile.name}&apos;a Sor
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setChatTarget('ai_dialogue');
+                        setSideTab('chat');
+                      }}
+                      className="h-8 rounded-lg bg-[var(--accent)]/12 border border-[var(--accent)]/30 px-2 text-[11px] font-semibold text-[var(--accent)] hover:bg-[var(--accent)]/20 truncate"
+                    >
+                      {myAssistantProfile.name} ↔ {partnerAssistantProfile.name}
+                    </button>
+                  </div>
+                </div>
 
                 {/* Real-Time AI Screen Vision Card */}
                 <div className="rounded-[13px] border border-emerald-500/25 bg-emerald-500/[0.04] p-3 space-y-2.5">
@@ -3198,17 +4306,34 @@ export function LiveCallRoomView({
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-bold text-[11px] text-[var(--ink)] flex items-center gap-1">
-                            {isPrivate && <Lock className="h-3 w-3 text-indigo-500" aria-hidden="true" />}
-                            {isAi && !isPrivate && <Sparkles className="h-3 w-3 text-[var(--accent)]" aria-hidden="true" />}
-                            {msg.senderName}
+                          <span className="font-bold text-[11px] text-[var(--ink)] flex items-center gap-1 min-w-0 truncate">
+                            {isPrivate && <Lock className="h-3 w-3 text-indigo-500 shrink-0" aria-hidden="true" />}
+                            {isAi && !isPrivate && <Sparkles className="h-3 w-3 text-[var(--accent)] shrink-0" aria-hidden="true" />}
+                            <span className="truncate">{msg.senderName}</span>
                           </span>
-                          <span className="text-[10px] font-mono tabular-nums text-[var(--muted)]">
-                            {new Date(msg.createdAt).toLocaleTimeString('tr-TR', {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}
-                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {isAi && (
+                              <button
+                                type="button"
+                                onClick={() => toggleSpeakSingleMessage(msg)}
+                                title={speakingMsgId === msg.id ? 'Seslendirmeyi durdur' : 'Sesli dinle'}
+                                aria-label={speakingMsgId === msg.id ? 'Seslendirmeyi durdur' : 'Sesli dinle'}
+                                className="p-0.5 rounded text-[var(--muted)] hover:text-[var(--ink)]"
+                              >
+                                {speakingMsgId === msg.id ? (
+                                  <Square className="h-3 w-3 text-[var(--accent)]" aria-hidden="true" />
+                                ) : (
+                                  <Volume2 className="h-3 w-3" aria-hidden="true" />
+                                )}
+                              </button>
+                            )}
+                            <span className="text-[10px] font-mono tabular-nums text-[var(--muted)]">
+                              {new Date(msg.createdAt).toLocaleTimeString('tr-TR', {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </span>
+                          </div>
                         </div>
                         <p className="text-[var(--ink-2)] whitespace-pre-wrap leading-relaxed">
                           {msg.text}
@@ -3292,11 +4417,13 @@ export function LiveCallRoomView({
             onSubmit={(e) => void handleSendChat(e)}
             className="shrink-0 border-t border-[var(--line)] p-3 space-y-2 bg-[var(--surface-2)]/50"
           >
-            <div className="flex items-center gap-1 text-[10.5px] overflow-x-auto">
+            <div className="flex items-center gap-1 text-[10.5px] overflow-x-auto pb-0.5">
               {[
-                { id: 'room' as const, label: 'Oda Sohbeti' },
-                { id: 'ai_shared' as const, label: 'Asistanım · Ortak Hafıza' },
-                { id: 'ai_personal' as const, label: 'Asistanım · Kişisel' },
+                { id: 'room' as const, label: 'Oda' },
+                { id: 'ai_shared' as const, label: `${myAssistantProfile.name} · Ortak` },
+                { id: 'ai_personal' as const, label: `${myAssistantProfile.name} · Gizli` },
+                { id: 'ai_partner' as const, label: `${partnerAssistantProfile.name} (${partnerFirstName})` },
+                { id: 'ai_dialogue' as const, label: `${myAssistantProfile.name} ↔ ${partnerAssistantProfile.name}` },
               ].map((opt) => (
                 <button
                   key={opt.id}
@@ -3312,7 +4439,37 @@ export function LiveCallRoomView({
                 </button>
               ))}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={toggleComposerVoiceInput}
+                title={composerListening ? 'Sesli dinlemeyi durdur' : 'Sesle yaz / asistana konuş'}
+                aria-label={composerListening ? 'Sesli dinlemeyi durdur' : 'Sesle yaz'}
+                className={`h-9 w-9 rounded-[10px] border flex items-center justify-center shrink-0 transition-colors ${
+                  composerListening
+                    ? 'bg-rose-600 border-rose-600 text-white'
+                    : 'bg-[var(--surface)] border-[var(--line)] text-[var(--muted)] hover:text-[var(--ink)]'
+                }`}
+              >
+                {composerListening ? <MicOff className="h-3.5 w-3.5" aria-hidden="true" /> : <Mic className="h-3.5 w-3.5" aria-hidden="true" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !autoSpeakAi;
+                  setAutoSpeakAi(next);
+                  if (!next) stopTtsPlayback();
+                }}
+                title={autoSpeakAi ? 'Asistanları sesli okutma açık (kapat)' : 'Asistanları sesli okutma kapalı (aç)'}
+                aria-label={autoSpeakAi ? 'Sesli yanıtı kapat' : 'Sesli yanıtı aç'}
+                className={`h-9 w-9 rounded-[10px] border flex items-center justify-center shrink-0 transition-colors ${
+                  autoSpeakAi
+                    ? 'bg-[var(--accent)]/12 border-[var(--accent)]/35 text-[var(--accent)]'
+                    : 'bg-[var(--surface)] border-[var(--line)] text-[var(--muted)] hover:text-[var(--ink)]'
+                }`}
+              >
+                {autoSpeakAi ? <Volume2 className="h-3.5 w-3.5" aria-hidden="true" /> : <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />}
+              </button>
               <input
                 type="text"
                 value={chatInput}
@@ -3320,13 +4477,13 @@ export function LiveCallRoomView({
                 placeholder={
                   chatTarget === 'room'
                     ? 'Odaya mesaj yaz...'
-                    : activeScreenShare && aiScreenVisionEnabled
-                      ? chatTarget === 'ai_shared'
-                        ? '👁 Ekrandaki görüntü hakkında asistanına sor (ortak hafıza)...'
-                        : '👁 Ekrandaki görüntü hakkında asistanına gizli sor...'
-                      : chatTarget === 'ai_shared'
-                        ? 'Dijital asistanına sor (ortak proje hafızasına yazılır)...'
-                        : 'Dijital asistanına gizli sor (kişisel katman)...'
+                    : chatTarget === 'ai_dialogue'
+                      ? `${myAssistantProfile.name} ve ${partnerAssistantProfile.name} hangi konuyu tartışsın?`
+                      : chatTarget === 'ai_partner'
+                        ? `${partnerAssistantProfile.name} (${partnerFirstName} asistanı) için soru yaz veya konuş...`
+                        : chatTarget === 'ai_shared'
+                          ? `${myAssistantProfile.name}'a sor (ortak hafıza)...`
+                          : `${myAssistantProfile.name}'a gizli sor (kişisel)...`
                 }
                 className="flex-1 min-w-0 h-9 rounded-[10px] border border-[var(--line)] bg-[var(--surface)] px-3 text-xs text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
               />

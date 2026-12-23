@@ -1,7 +1,10 @@
+import crypto from 'node:crypto';
 import type { Response } from 'express';
 import type {
   DevKey,
   DevPresenceStatus,
+  DirectCallInvite,
+  DirectCallMode,
   FocusTimerMode,
   StudioLiveState,
 } from '../types.ts';
@@ -22,9 +25,12 @@ interface StudioRoom {
 }
 
 const MAX_SUBSCRIBERS_PER_ROOM = 40;
+const DIRECT_CALL_RING_TIMEOUT_MS = 45_000;
+const DIRECT_CALL_CLEAR_DELAY_MS = 6_000;
 
 class StudioLiveHub {
   private rooms = new Map<string, StudioRoom>();
+  private callTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   private getOrCreateRoom(roomKey: string): StudioRoom {
     let room = this.rooms.get(roomKey);
@@ -206,6 +212,103 @@ class StudioLiveHub {
     const next = room.state;
     this.broadcast(roomKey, next);
     return next;
+  }
+
+  private clearCallTimer(roomKey: string) {
+    const existing = this.callTimers.get(roomKey);
+    if (existing) {
+      clearTimeout(existing);
+      this.callTimers.delete(roomKey);
+    }
+  }
+
+  private scheduleCallClear(roomKey: string, callId: string, delayMs: number) {
+    this.clearCallTimer(roomKey);
+    const timer = setTimeout(() => {
+      const room = this.rooms.get(roomKey);
+      if (!room || room.state.activeCall?.callId !== callId) return;
+      room.state.activeCall = null;
+      this.broadcast(roomKey, this.reconcileFocus(room));
+      this.callTimers.delete(roomKey);
+    }, delayMs);
+    this.callTimers.set(roomKey, timer);
+  }
+
+  inviteDirectCall(
+    roomKey: string,
+    params: {
+      mode: DirectCallMode;
+      fromDevKey: DevKey;
+      fromName: string;
+      toDevKey: DevKey;
+      toName: string;
+    }
+  ): DirectCallInvite {
+    const room = this.getOrCreateRoom(roomKey);
+    const nowIso = new Date().toISOString();
+    const call: DirectCallInvite = {
+      callId: `dcall_${crypto.randomBytes(6).toString('hex')}`,
+      mode: params.mode,
+      fromDevKey: params.fromDevKey,
+      fromName: params.fromName.trim().slice(0, 80) || (params.fromDevKey === 'dev2' ? 'Yiğit' : 'Erkan'),
+      toDevKey: params.toDevKey,
+      toName: params.toName.trim().slice(0, 80) || (params.toDevKey === 'dev2' ? 'Yiğit' : 'Erkan'),
+      status: 'ringing',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    room.state.activeCall = call;
+    this.broadcast(roomKey, this.reconcileFocus(room));
+
+    this.clearCallTimer(roomKey);
+    const ringTimer = setTimeout(() => {
+      const currentRoom = this.rooms.get(roomKey);
+      if (!currentRoom || currentRoom.state.activeCall?.callId !== call.callId) return;
+      if (currentRoom.state.activeCall.status !== 'ringing') return;
+      currentRoom.state.activeCall = {
+        ...currentRoom.state.activeCall,
+        status: 'missed',
+        updatedAt: new Date().toISOString(),
+      };
+      this.broadcast(roomKey, this.reconcileFocus(currentRoom));
+      this.scheduleCallClear(roomKey, call.callId, DIRECT_CALL_CLEAR_DELAY_MS);
+    }, DIRECT_CALL_RING_TIMEOUT_MS);
+    this.callTimers.set(roomKey, ringTimer);
+
+    return call;
+  }
+
+  respondDirectCall(
+    roomKey: string,
+    params: {
+      callId: string;
+      actorDevKey: DevKey;
+      action: 'accept' | 'reject' | 'cancel';
+    }
+  ): DirectCallInvite | null {
+    const room = this.getOrCreateRoom(roomKey);
+    const existing = room.state.activeCall;
+    if (!existing || existing.callId !== params.callId) {
+      return null;
+    }
+
+    const nextStatus =
+      params.action === 'accept'
+        ? 'accepted'
+        : params.action === 'reject'
+          ? 'rejected'
+          : 'cancelled';
+
+    const updated: DirectCallInvite = {
+      ...existing,
+      status: nextStatus,
+      updatedAt: new Date().toISOString(),
+    };
+    room.state.activeCall = updated;
+    this.broadcast(roomKey, this.reconcileFocus(room));
+    this.scheduleCallClear(roomKey, existing.callId, DIRECT_CALL_CLEAR_DELAY_MS);
+    return updated;
   }
 
   private sendSse(res: Response, eventName: string, data: unknown) {

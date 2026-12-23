@@ -1,3 +1,9 @@
+import {
+  ALLOWED_ASSISTANT_VOICES,
+  VOICE_STYLE_LABELS,
+  type AssistantVoiceName,
+} from './assistantProfileHelpers';
+
 export type SupportedAudioMimeType =
   | 'audio/webm'
   | 'audio/mp3'
@@ -7,18 +13,16 @@ export type SupportedAudioMimeType =
   | 'audio/mp4';
 
 export interface VoiceOption {
-  id: 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr';
+  id: AssistantVoiceName;
   label: string;
   tone: string;
 }
 
-export const VOICE_OPTIONS: VoiceOption[] = [
-  { id: 'Kore', label: 'Kore', tone: 'Dengeli' },
-  { id: 'Puck', label: 'Puck', tone: 'Dinamik' },
-  { id: 'Charon', label: 'Charon', tone: 'Derin' },
-  { id: 'Fenrir', label: 'Fenrir', tone: 'Net' },
-  { id: 'Zephyr', label: 'Zephyr', tone: 'Sıcak' },
-];
+export const VOICE_OPTIONS: VoiceOption[] = ALLOWED_ASSISTANT_VOICES.map((id) => ({
+  id,
+  label: id,
+  tone: VOICE_STYLE_LABELS[id].split(' · ')[1] || 'Doğal',
+}));
 
 export function normalizeAudioMimeType(rawMime?: string | null): SupportedAudioMimeType {
   const lower = (rawMime || '').toLowerCase().split(';')[0].trim();

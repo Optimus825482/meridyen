@@ -9,7 +9,7 @@ import {
   Sparkles,
   Users,
 } from 'lucide-react';
-import { getSessionToken } from '../lib/firebase';
+import { getFreshIdToken } from '../lib/firebase';
 import {
   formatCompactTokens,
   formatTry,
@@ -39,7 +39,7 @@ async function fetchUsageSummaryApi(
   devKey: DevKey
 ): Promise<UsageSummaryPayload> {
   const headers: Record<string, string> = {};
-  const token = getSessionToken();
+  const token = await getFreshIdToken();
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }

@@ -67,10 +67,17 @@ import {
   stripMarkdownForSpeech,
   VOICE_OPTIONS,
 } from '../utils/voiceHelpers';
+import {
+  ALLOWED_ASSISTANT_VOICES,
+  ASSISTANT_PROFILE_LIMITS,
+  getAssistantProfile,
+  VOICE_STYLE_LABELS,
+} from '../utils/assistantProfileHelpers';
 import { authFetch } from '../lib/firebase';
 import { AvatarImage } from './AvatarImage';
 import { ConfirmDialog } from './ConfirmDialog';
 import { VoiceNotePlayer } from './VoiceNotePlayer';
+import { VoicePreviewButton } from './VoicePreviewButton';
 import { VoiceNoteRecorder } from './VoiceNoteRecorder';
 
 interface PersonalModuleViewProps {
@@ -87,6 +94,10 @@ interface PersonalModuleViewProps {
   assistantEnabled: boolean;
   onToggleAssistantEnabled: (enabled: boolean) => void;
   onChangeVoice?: (voice: string) => void;
+  onUpdateAssistantProfile?: (
+    devKey: DevKey,
+    profile: { name: string; role: string; soul: string; voice: string }
+  ) => void;
   onSendMessage: (
     devKey: DevKey,
     text: string,
@@ -138,6 +149,7 @@ export const PersonalModuleView: React.FC<PersonalModuleViewProps> = ({
   assistantEnabled,
   onToggleAssistantEnabled,
   onChangeVoice,
+  onUpdateAssistantProfile,
   onSendMessage,
   onConvertResearchToProject,
   onConvertResearchToDiagram,
@@ -172,6 +184,20 @@ export const PersonalModuleView: React.FC<PersonalModuleViewProps> = ({
   const [attachments, setAttachments] = useState<ClientAttachmentDraft[]>([]);
   const [convertingState, setConvertingState] = useState<{ msgId: string; kind: 'project' | 'diagram' } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const myAssistant = useMemo(() => getAssistantProfile(settings, devKey), [settings, devKey]);
+  const [soulEditorOpen, setSoulEditorOpen] = useState(false);
+  const [soulName, setSoulName] = useState(myAssistant.name);
+  const [soulRole, setSoulRole] = useState(myAssistant.role);
+  const [soulText, setSoulText] = useState(myAssistant.soul);
+  const [soulVoice, setSoulVoice] = useState(myAssistant.voice);
+
+  useEffect(() => {
+    setSoulName(myAssistant.name);
+    setSoulRole(myAssistant.role);
+    setSoulText(myAssistant.soul);
+    setSoulVoice(myAssistant.voice);
+  }, [myAssistant.name, myAssistant.role, myAssistant.soul, myAssistant.voice]);
 
   // Voice interaction state (Gemini Transcribe + Gemini TTS)
   const [voiceChatMode, setVoiceChatMode] = useState<boolean>(() => {
@@ -337,7 +363,7 @@ export const PersonalModuleView: React.FC<PersonalModuleViewProps> = ({
       try {
         const body = JSON.stringify({
           text: speechText,
-          voice: settings.activeVoice || 'Kore',
+          voice: myAssistant.voice || settings.activeVoice || 'Kore',
           source: 'personal',
           assistantEnabled,
         });
@@ -725,16 +751,30 @@ export const PersonalModuleView: React.FC<PersonalModuleViewProps> = ({
               </div>
               <div className="min-w-0">
                 <h2 className="text-sm font-bold text-[var(--ink)] truncate">
-                  {scope.personName} · 2. Katman Dijital Asistan
+                  {myAssistant.name} · {myAssistant.role || '2. Katman Dijital Asistan'}
                 </h2>
                 <p className="text-[11px] text-[var(--muted)] truncate">
                   {assistantEnabled
-                    ? `Ortak proje/not/diyagram hafızası + sana özel gizli sohbet (${settings.activeModelId})`
+                    ? `${scope.personName} özel alanı + ortak hafıza · Ses: ${myAssistant.voice}`
                     : 'Şu an pasif (kapalı) — kişisel notların ve ortak hafıza erişilebilir'}
                 </p>
               </div>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
+              {onUpdateAssistantProfile && (
+                <button
+                  type="button"
+                  onClick={() => setSoulEditorOpen((v) => !v)}
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                    soulEditorOpen
+                      ? 'border-[var(--accent)] bg-[var(--accent)]/10 text-[var(--accent)]'
+                      : 'border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  <Sparkles className="h-3 w-3" aria-hidden="true" />
+                  <span>Kimlik &amp; Soul</span>
+                </button>
+              )}
               {messages.length > 0 && assistantEnabled && (
                 <button
                   type="button"
@@ -766,6 +806,117 @@ export const PersonalModuleView: React.FC<PersonalModuleViewProps> = ({
               </button>
             </div>
           </div>
+
+          {soulEditorOpen && onUpdateAssistantProfile && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                onUpdateAssistantProfile(devKey, {
+                  name: soulName.trim().slice(0, ASSISTANT_PROFILE_LIMITS.maxName) || myAssistant.name,
+                  role: soulRole.trim().slice(0, ASSISTANT_PROFILE_LIMITS.maxRole),
+                  soul: soulText.trim().slice(0, ASSISTANT_PROFILE_LIMITS.maxSoul),
+                  voice: soulVoice,
+                });
+                setSoulEditorOpen(false);
+              }}
+              className="px-5 py-4 border-b border-[var(--line)] bg-[var(--surface-2)]/55 space-y-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-bold text-[var(--ink)]">
+                  Asistan Kimliği, Davranış Biçimi &amp; Karakter (Soul)
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSoulEditorOpen(false)}
+                  aria-label="Kimlik düzenleyiciyi kapat"
+                  className="p-1 rounded-md text-[var(--muted)] hover:text-[var(--ink)]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label htmlFor="pm-soul-name" className="block text-[11px] font-medium text-[var(--muted)] mb-1">
+                    Asistan Adı
+                  </label>
+                  <input
+                    id="pm-soul-name"
+                    maxLength={ASSISTANT_PROFILE_LIMITS.maxName}
+                    value={soulName}
+                    onChange={(e) => setSoulName(e.target.value)}
+                    placeholder="Atlas / Nova..."
+                    className="w-full rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-1.5 text-xs text-[var(--ink)]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="pm-soul-role" className="block text-[11px] font-medium text-[var(--muted)] mb-1">
+                    Rol / Uzmanlık
+                  </label>
+                  <input
+                    id="pm-soul-role"
+                    maxLength={ASSISTANT_PROFILE_LIMITS.maxRole}
+                    value={soulRole}
+                    onChange={(e) => setSoulRole(e.target.value)}
+                    placeholder="Sistem Mimarı..."
+                    className="w-full rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-1.5 text-xs text-[var(--ink)]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="pm-soul-voice" className="block text-[11px] font-medium text-[var(--muted)] mb-1">
+                    Ses Tonu
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      id="pm-soul-voice"
+                      value={soulVoice}
+                      onChange={(e) => setSoulVoice(e.target.value)}
+                      className="flex-1 min-w-0 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-2.5 py-1.5 text-xs text-[var(--ink)]"
+                    >
+                      {ALLOWED_ASSISTANT_VOICES.map((v) => (
+                        <option key={v} value={v}>
+                          {VOICE_STYLE_LABELS[v]}
+                        </option>
+                      ))}
+                    </select>
+                    <VoicePreviewButton
+                      voice={soulVoice}
+                      assistantName={soulName || myAssistant.name}
+                      isAuthenticated={isAuthenticated}
+                    />
+                  </div>
+                </div>
+              </div>
+              <div>
+                <label htmlFor="pm-soul-text" className="block text-[11px] font-medium text-[var(--muted)] mb-1">
+                  Karakter &amp; Davranış Kuralları (Soul)
+                </label>
+                <textarea
+                  id="pm-soul-text"
+                  rows={3}
+                  maxLength={ASSISTANT_PROFILE_LIMITS.maxSoul}
+                  value={soulText}
+                  onChange={(e) => setSoulText(e.target.value)}
+                  placeholder="Asistanının kişiliğini, konuşma üslubunu, karar ilkelerini ve davranış biçimini tarif et..."
+                  className="w-full rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-2 text-xs text-[var(--ink)] leading-relaxed"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSoulEditorOpen(false)}
+                  className="rounded-lg border border-[var(--line)] px-3 py-1.5 text-xs font-medium text-[var(--muted)] hover:text-[var(--ink)]"
+                >
+                  İptal
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-lg bg-[var(--ink)] px-3.5 py-1.5 text-xs font-semibold text-[var(--bg)] hover:opacity-90"
+                >
+                  Kaydet
+                </button>
+              </div>
+            </form>
+          )}
 
           {!assistantEnabled ? (
             <div className="p-8 sm:p-10 text-center space-y-4 bg-[var(--bg)]/55 min-h-[360px] flex flex-col items-center justify-center">

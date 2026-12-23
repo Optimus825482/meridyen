@@ -1,0 +1,393 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated user profile with email PII isolated strictly to the owning user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "numericId": { "type": "number" },
+        "email": { "type": "string", "maxLength": 320 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "devSlot": { "type": "string", "enum": ["dev1", "dev2"] },
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "avatarUrl": { "type": "string", "maxLength": 200000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "numericId", "email", "displayName", "devSlot", "workspaceId", "createdAt", "updatedAt"]
+    },
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Shared studio workspace metadata (Erkan & Yiğit only).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "number" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "demoDataCleared": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "ownerUid", "demoDataCleared", "createdAt", "updatedAt"]
+    },
+    "WorkspaceMember": {
+      "title": "WorkspaceMember",
+      "description": "Non-PII workspace membership record used for authorization checks.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "number" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "avatarUrl": { "type": "string", "maxLength": 200000 },
+        "role": { "type": "string", "enum": ["owner", "member"] },
+        "devSlot": { "type": "string", "enum": ["dev1", "dev2"] },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "userId", "displayName", "role", "devSlot", "joinedAt"]
+    },
+    "WorkspaceSettings": {
+      "title": "WorkspaceSettings",
+      "description": "Shared studio configuration and assistant persona settings.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "dev1Name": { "type": "string", "maxLength": 120 },
+        "dev1Role": { "type": "string", "maxLength": 120 },
+        "dev1AvatarUrl": { "type": "string", "maxLength": 200000 },
+        "dev1Assistant": {
+          "type": "object",
+          "properties": {
+            "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+            "role": { "type": "string", "maxLength": 120 },
+            "soul": { "type": "string", "maxLength": 3000 },
+            "voice": { "type": "string", "enum": ["Kore", "Puck", "Charon", "Fenrir", "Zephyr", "Aoede", "Orus", "Leda", "Callirrhoe", "Autonoe", "Enceladus", "Iapetus", "Umbriel", "Algieba", "Despina", "Erinome", "Algenib", "Rasalgethi", "Laomedeia", "Achernar", "Alnilam", "Schedar", "Gacrux", "Pulcherrima", "Achird", "Zubenelgenubi", "Vindemiatrix", "Sadachbia", "Sadaltager", "Sulafat"] }
+          },
+          "required": ["name", "role", "soul", "voice"]
+        },
+        "dev2Name": { "type": "string", "maxLength": 120 },
+        "dev2Role": { "type": "string", "maxLength": 120 },
+        "dev2AvatarUrl": { "type": "string", "maxLength": 200000 },
+        "dev2Assistant": {
+          "type": "object",
+          "properties": {
+            "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+            "role": { "type": "string", "maxLength": 120 },
+            "soul": { "type": "string", "maxLength": 3000 },
+            "voice": { "type": "string", "enum": ["Kore", "Puck", "Charon", "Fenrir", "Zephyr", "Aoede", "Orus", "Leda", "Callirrhoe", "Autonoe", "Enceladus", "Iapetus", "Umbriel", "Algieba", "Despina", "Erinome", "Algenib", "Rasalgethi", "Laomedeia", "Achernar", "Alnilam", "Schedar", "Gacrux", "Pulcherrima", "Achird", "Zubenelgenubi", "Vindemiatrix", "Sadachbia", "Sadaltager", "Sulafat"] }
+          },
+          "required": ["name", "role", "soul", "voice"]
+        },
+        "activeModelId": { "type": "string", "maxLength": 120 },
+        "activeVoice": { "type": "string", "maxLength": 60 },
+        "assistantPersona": { "type": "string", "maxLength": 3000 },
+        "autoSaveMemory": { "type": "boolean" },
+        "autoApplyActions": { "type": "boolean" },
+        "personalAssistantEnabled": { "type": "boolean" },
+        "theme": { "type": "string", "enum": ["light", "dark"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "dev1Name", "dev1Role", "dev2Name", "dev2Role", "activeModelId", "activeVoice", "assistantPersona", "autoSaveMemory", "autoApplyActions", "personalAssistantEnabled", "theme", "updatedAt"]
+    },
+    "Project": {
+      "title": "Project",
+      "description": "Software project tracked inside a workspace.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "number" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "number" },
+        "visibility": { "type": "string", "enum": ["shared", "personal"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "summary": { "type": "string", "maxLength": 2500 },
+        "goal": { "type": "string", "maxLength": 1200 },
+        "status": { "type": "string", "enum": ["idea", "planning", "active", "paused", "review", "done"] },
+        "priority": { "type": "string", "enum": ["low", "medium", "high"] },
+        "leadDev": { "type": "string", "enum": ["dev1", "dev2", "both"] },
+        "category": { "type": "string", "maxLength": 80 },
+        "targetDate": { "type": "string", "maxLength": 30 },
+        "stalledReason": { "type": "string", "maxLength": 600 },
+        "nextCheckpoint": { "type": "string", "maxLength": 600 },
+        "lastActivityAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "ownerId", "visibility", "title", "summary", "goal", "status", "priority", "leadDev", "category", "targetDate", "stalledReason", "nextCheckpoint", "lastActivityAt", "createdAt", "updatedAt"]
+    },
+    "ProjectPlan": {
+      "title": "ProjectPlan",
+      "description": "Primary or alternative plan attached to a project.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "number" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "projectId": { "type": "number" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "kind": { "type": "string", "enum": ["primary", "alternative"] },
+        "rationale": { "type": "string", "maxLength": 1500 },
+        "tradeoffs": { "type": "string", "maxLength": 1500 },
+        "status": { "type": "string", "enum": ["active", "standby", "archived"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "projectId", "name", "kind", "rationale", "tradeoffs", "status", "createdAt"]
+    },
+    "ProjectStage": {
+      "title": "ProjectStage",
+      "description": "Execution stage or task belonging to a project.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "number" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "projectId": { "type": "number" },
+        "planId": { "type": "number" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 2500 },
+        "phaseOrder": { "type": "number" },
+        "status": { "type": "string", "enum": ["todo", "in_progress", "blocked", "done"] },
+        "assignee": { "type": "string", "enum": ["dev1", "dev2", "both"] },
+        "startDate": { "type": "string", "maxLength": 20 },
+        "endDate": { "type": "string", "maxLength": 20 },
+        "acceptanceCriteria": { "type": "string", "maxLength": 1200 },
+        "nextStep": { "type": "string", "maxLength": 800 },
+        "checklist": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "projectId", "title", "description", "phaseOrder", "status", "assignee", "startDate", "endDate", "acceptanceCriteria", "nextStep", "checklist", "createdAt", "updatedAt"]
+    },
+    "Note": {
+      "title": "Note",
+      "description": "Project, desk, shared, or personal note (supports short audio clip).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "number" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "number" },
+        "projectId": { "type": "number" },
+        "stageId": { "type": "number" },
+        "authorDev": { "type": "string", "enum": ["dev1", "dev2"] },
+        "scope": { "type": "string", "enum": ["personal", "project", "shared"] },
+        "visibility": { "type": "string", "enum": ["shared", "personal"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "content": { "type": "string", "maxLength": 16000 },
+        "audioDataUrl": { "type": "string", "maxLength": 600000 },
+        "audioDurationSec": { "type": "number" },
+        "pinned": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "ownerId", "authorDev", "scope", "visibility", "title", "content", "audioDataUrl", "audioDurationSec", "pinned", "createdAt", "updatedAt"]
+    },
+    "Reminder": {
+      "title": "Reminder",
+      "description": "Shared or personal reminder with due date.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "number" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "number" },
+        "projectId": { "type": "number" },
+        "stageId": { "type": "number" },
+        "assignee": { "type": "string", "enum": ["dev1", "dev2", "both"] },
+        "visibility": { "type": "string", "enum": ["shared", "personal"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 280 },
+        "dueDate": { "type": "string", "maxLength": 20 },
+        "completed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "ownerId", "assignee", "visibility", "title", "dueDate", "completed", "createdAt"]
+    },
+    "Diagram": {
+      "title": "Diagram",
+      "description": "Interactive whiteboard diagram stored with native arrays and maps.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "number" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "number" },
+        "projectId": { "type": "number" },
+        "visibility": { "type": "string", "enum": ["shared", "personal"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 1200 },
+        "elements": { "type": "array" },
+        "viewState": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "ownerId", "visibility", "title", "description", "elements", "viewState", "createdAt", "updatedAt"]
+    },
+    "Provider": {
+      "title": "Provider",
+      "description": "Configured AI model provider entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "number" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "providerType": { "type": "string", "enum": ["gemini_server", "openai_compatible", "anthropic_compatible", "local_ollama", "custom"] },
+        "baseUrl": { "type": "string", "maxLength": 320 },
+        "envKeyRef": { "type": "string", "maxLength": 100 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "isBuiltIn": { "type": "boolean" },
+        "isEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "name", "providerType", "baseUrl", "envKeyRef", "notes", "isBuiltIn", "isEnabled", "createdAt"]
+    },
+    "Model": {
+      "title": "Model",
+      "description": "AI model entry belonging to a provider.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "number" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "providerId": { "type": "number" },
+        "modelId": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "roleTag": { "type": "string", "maxLength": 60 },
+        "thinkingLevel": { "type": "string", "enum": ["minimal", "low", "medium", "high"] },
+        "contextWindow": { "type": "number" },
+        "isDefault": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "providerId", "modelId", "displayName", "roleTag", "thinkingLevel", "contextWindow", "isDefault", "createdAt"]
+    },
+    "Memory": {
+      "title": "Memory",
+      "description": "Layered workspace assistant memory entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "number" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "projectId": { "type": "number" },
+        "layer": { "type": "string", "enum": ["working", "decisions", "developer", "archive"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "content": { "type": "string", "maxLength": 6000 },
+        "pinned": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "layer", "title", "content", "pinned", "createdAt", "updatedAt"]
+    },
+    "AssistantMessage": {
+      "title": "AssistantMessage",
+      "description": "Shared assistant chat message with proposed actions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "number" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "projectId": { "type": "number" },
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "content": { "type": "string", "maxLength": 32000 },
+        "inputMode": { "type": "string", "enum": ["text", "voice"] },
+        "modelUsed": { "type": "string", "maxLength": 120 },
+        "memoryRefs": { "type": "array" },
+        "actions": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "role", "content", "inputMode", "modelUsed", "memoryRefs", "actions", "createdAt"]
+    },
+    "PersonalAssistantMessage": {
+      "title": "PersonalAssistantMessage",
+      "description": "Private personal assistant conversation entry strictly isolated to ownerUid.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "devKey": { "type": "string", "enum": ["dev1", "dev2"] },
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "content": { "type": "string", "maxLength": 32000 },
+        "inputMode": { "type": "string", "enum": ["text", "voice"] },
+        "researchMode": { "type": "string", "enum": ["chat", "web_search", "deep_research"] },
+        "modelUsed": { "type": "string", "maxLength": 120 },
+        "actions": { "type": "array" },
+        "sources": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "devKey", "role", "content", "modelUsed", "actions", "createdAt"]
+    },
+    "ActivityEntry": {
+      "title": "ActivityEntry",
+      "description": "Workspace audit log entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "number" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "projectId": { "type": "number" },
+        "entityType": { "type": "string", "enum": ["project", "stage", "plan", "note", "diagram", "reminder", "desk"] },
+        "entityTitle": { "type": "string", "maxLength": 200 },
+        "action": { "type": "string", "enum": ["created", "updated", "deleted", "promoted", "rescued", "reordered", "triaged"] },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "detail": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "entityType", "entityTitle", "action", "actorName", "detail", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile with email PII isolated strictly to the owning user."
+    },
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Shared studio workspace root document (meridyen-main)."
+    },
+    "/workspaces/{workspaceId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/WorkspaceMember" },
+      "description": "Workspace member roster (no email PII) backing RBAC checks."
+    },
+    "/workspaces/{workspaceId}/settings/{docId}": {
+      "schema": { "$ref": "#/entities/WorkspaceSettings" },
+      "description": "Shared workspace settings document."
+    },
+    "/workspaces/{workspaceId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/Project" },
+      "description": "Projects belonging to the workspace."
+    },
+    "/workspaces/{workspaceId}/plans/{planId}": {
+      "schema": { "$ref": "#/entities/ProjectPlan" },
+      "description": "Plans belonging to workspace projects."
+    },
+    "/workspaces/{workspaceId}/stages/{stageId}": {
+      "schema": { "$ref": "#/entities/ProjectStage" },
+      "description": "Execution stages belonging to workspace projects."
+    },
+    "/workspaces/{workspaceId}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/Note" },
+      "description": "Shared, desk, project, and personal notes."
+    },
+    "/workspaces/{workspaceId}/reminders/{reminderId}": {
+      "schema": { "$ref": "#/entities/Reminder" },
+      "description": "Shared and personal reminders."
+    },
+    "/workspaces/{workspaceId}/diagrams/{diagramId}": {
+      "schema": { "$ref": "#/entities/Diagram" },
+      "description": "Whiteboard diagrams with native element arrays."
+    },
+    "/workspaces/{workspaceId}/providers/{providerId}": {
+      "schema": { "$ref": "#/entities/Provider" },
+      "description": "Configured AI model providers."
+    },
+    "/workspaces/{workspaceId}/models/{modelId}": {
+      "schema": { "$ref": "#/entities/Model" },
+      "description": "Configured AI models."
+    },
+    "/workspaces/{workspaceId}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/Memory" },
+      "description": "Shared assistant layered memory entries."
+    },
+    "/workspaces/{workspaceId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/AssistantMessage" },
+      "description": "Shared assistant chat history."
+    },
+    "/workspaces/{workspaceId}/personalMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/PersonalAssistantMessage" },
+      "description": "Private personal assistant messages strictly scoped to ownerUid."
+    },
+    "/workspaces/{workspaceId}/activities/{activityId}": {
+      "schema": { "$ref": "#/entities/ActivityEntry" },
+      "description": "Workspace activity log entries."
+    }
+  }
+}

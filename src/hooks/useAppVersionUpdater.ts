@@ -3,8 +3,11 @@ import { registerSW } from 'virtual:pwa-register';
 import {
   APP_BUILD_ID,
   APP_VERSION,
+  clearAttemptedUpdateBuild,
   consumeUpdatedNotice,
   fetchRemoteVersion,
+  getAttemptedUpdateBuild,
+  markUpdateAttempted,
   resetCacheServiceWorkerAndReload,
   stripCacheBustParamFromUrl,
   type PendingAppUpdate,
@@ -43,7 +46,7 @@ export function useAppVersionUpdater() {
   }, [updatedNotice]);
 
   const checkForUpdate = useCallback(
-    async (_manual = false): Promise<'updated' | 'latest' | 'offline'> => {
+    async (manual = false): Promise<'updated' | 'latest' | 'offline'> => {
       if (confirmingRef.current) return 'updated';
       setIsChecking(true);
       try {
@@ -55,17 +58,23 @@ export function useAppVersionUpdater() {
           ? remote.version !== APP_VERSION
           : remote.buildId !== APP_BUILD_ID;
 
-        if (isDifferent) {
-          setPendingUpdate({
-            version: remote.version,
-            previousVersion: APP_VERSION !== remote.version ? APP_VERSION : undefined,
-            buildId: remote.buildId,
-            reason: 'version_change',
-          });
-          return 'updated';
+        if (!isDifferent) {
+          clearAttemptedUpdateBuild();
+          return 'latest';
         }
 
-        return 'latest';
+        // Prevent infinite loop if a proxy/CDN/browser briefly serves an old bundle right after reload
+        if (!manual && getAttemptedUpdateBuild() === remote.buildId) {
+          return 'latest';
+        }
+
+        setPendingUpdate({
+          version: remote.version,
+          previousVersion: APP_VERSION !== remote.version ? APP_VERSION : undefined,
+          buildId: remote.buildId,
+          reason: 'version_change',
+        });
+        return 'updated';
       } finally {
         setIsChecking(false);
       }
@@ -78,10 +87,12 @@ export function useAppVersionUpdater() {
     confirmingRef.current = true;
     setIsUpdating(true);
     const target = pendingUpdate;
+    const targetBuildId = target?.buildId || APP_BUILD_ID;
+    markUpdateAttempted(targetBuildId);
     await resetCacheServiceWorkerAndReload({
       version: target?.version || APP_VERSION,
       previousVersion: target?.previousVersion,
-      buildId: target?.buildId || APP_BUILD_ID,
+      buildId: targetBuildId,
       reason: target?.reason || 'version_change',
     });
   }, [pendingUpdate]);

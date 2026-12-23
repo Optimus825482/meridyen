@@ -8,7 +8,7 @@ import dotenv from 'dotenv';
 import { and, desc, eq, gte, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { createServer as createViteServer } from 'vite';
-import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import { requireAuth, verifyAnyBearerToken, type AuthRequest } from './src/middleware/auth.ts';
 import {
   buildClearSessionCookieHeader,
   buildSessionCookieHeader,
@@ -50,10 +50,8 @@ import {
   ensureWorkspaceSeeded,
   findUserById,
   findUserByUsername,
-  generateInviteCode,
   getOrCreateUser,
   getOrCreateUserWorkspace,
-  joinWorkspaceByInviteCode,
   loadWorkspaceSnapshot,
   recordActivity,
   resetSchemaReadyCache,
@@ -76,6 +74,7 @@ import {
   buildSharedMemoryLayerContext,
   parsePersonalAssistantEnvelope,
 } from './src/utils/personalModuleHelpers.ts';
+import { ALLOWED_ASSISTANT_VOICES } from './src/utils/assistantProfileHelpers.ts';
 import { buildRescuePlanDraft } from './src/utils/deskHelpers.ts';
 import { normalizeMeetingExtraction } from './src/utils/meetingHelpers.ts';
 import {
@@ -410,10 +409,15 @@ const chatSchema = z.object({
   modelId: z.string().max(120).optional(),
   autoApplyActions: z.boolean().optional(),
   attachments: z.array(assistantAttachmentSchema).max(MAX_ASSISTANT_ATTACHMENTS).optional().default([]),
-});
-
-const joinWorkspaceSchema = z.object({
-  inviteCode: z.string().trim().min(4).max(40),
+  workspaceContext: z
+    .object({
+      ownerName: z.string().max(120).optional(),
+      partnerName: z.string().max(120).optional(),
+      persona: z.string().max(3000).optional(),
+      summaryText: z.string().max(12000).optional(),
+      historyText: z.string().max(8000).optional(),
+    })
+    .optional(),
 });
 
 const workspaceNameSchema = z.object({
@@ -875,40 +879,6 @@ app.get('/api/workspace', requireAuth, async (req: AuthRequest, res) => {
   } catch (error) {
     console.error('GET /api/workspace error:', error);
     res.status(500).json({ error: error instanceof Error ? error.message : 'Sunucu hatası.' });
-  }
-});
-
-// WORKSPACE SHARING & INVITES
-app.post('/api/workspace/join', requireAuth, async (req: AuthRequest, res) => {
-  const parsed = joinWorkspaceSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: 'Lütfen geçerli bir davet kodu girin.' });
-    return;
-  }
-  try {
-    const user = await resolveOwner(req);
-    await joinWorkspaceByInviteCode(user.id, parsed.data.inviteCode);
-    const snapshot = await loadWorkspaceSnapshot(user.id);
-    res.json({ snapshot });
-  } catch (error) {
-    res.status(400).json({ error: error instanceof Error ? error.message : 'Çalışma alanına katılınamadı.' });
-  }
-});
-
-app.post('/api/workspace/regenerate-invite', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    const user = await resolveOwner(req);
-    const ws = await getOrCreateUserWorkspace(user.id);
-    if (ws.myRole !== 'owner') {
-      res.status(403).json({ error: 'Davet kodunu yalnızca çalışma alanı kurucusu yenileyebilir.' });
-      return;
-    }
-    const newCode = generateInviteCode();
-    await db.update(workspaces).set({ inviteCode: newCode }).where(eq(workspaces.id, ws.id));
-    res.json({ inviteCode: newCode });
-  } catch (error) {
-    console.error('POST /api/workspace/regenerate-invite error:', error);
-    res.status(500).json({ error: 'Davet kodu yenilenemedi.' });
   }
 });
 
@@ -1763,8 +1733,9 @@ app.post('/api/diagrams/generate', requireAuth, async (req: AuthRequest, res) =>
     return;
   }
   try {
-    const user = await resolveOwner(req);
-    const ws = await getOrCreateUserWorkspace(user.id);
+    const isFb = Boolean(req.user?.isFirebase);
+    const user = isFb ? null : await resolveOwner(req);
+    const ws = isFb ? null : await getOrCreateUserWorkspace(user!.id);
     const prompt = `Aşağıdaki Türkçe fikir veya mimari açıklama için sade bir akış diyagramı JSON'u üret.
 SADECE şu JSON formatında yanıt ver:
 {"title":"Kısa Başlık","nodes":[{"id":"n1","label":"Adım","kind":"step|decision|outcome|plan_b|risk"}],"edges":[{"from":"n1","to":"n2","label":"isteğe bağlı"}]}
@@ -1779,9 +1750,9 @@ Açıklama: ${parsed.data.prompt}`;
     });
 
     await recordAiUsage({
-      workspaceId: ws.id,
-      ownerId: user.id,
-      devSlot: ws.myDevSlot === 'dev2' ? 'dev2' : 'dev1',
+      workspaceId: ws ? ws.id : null,
+      ownerId: user ? user.id : null,
+      devSlot: isFb ? (req.user?.devSlot === 'dev2' ? 'dev2' : 'dev1') : (ws!.myDevSlot === 'dev2' ? 'dev2' : 'dev1'),
       feature: 'diagram',
       modelId: 'gemini-helium',
       interaction,
@@ -1804,11 +1775,29 @@ Açıklama: ${parsed.data.prompt}`;
     const viewState = { offsetX: 40, offsetY: 40, zoom: 1, gridSnap: true, handDrawn: false };
     const title = parsed.data.title || parsedJson.reply.slice(0, 60) || 'Yapay Zeka Diyagramı';
 
+    if (isFb) {
+      res.status(201).json({
+        diagram: {
+          id: Date.now(),
+          projectId: parsed.data.projectId,
+          visibility: parsed.data.visibility,
+          ownerId: req.user!.userId,
+          title,
+          description: parsed.data.prompt.slice(0, 300),
+          elements,
+          viewState,
+          updatedAt: new Date().toISOString(),
+        },
+        persistToClient: true,
+      });
+      return;
+    }
+
     const [created] = await db
       .insert(diagrams)
       .values({
-        ownerId: user.id,
-        workspaceId: ws.id,
+        ownerId: user!.id,
+        workspaceId: ws!.id,
         visibility: parsed.data.visibility,
         projectId: parsed.data.projectId,
         title,
@@ -2080,6 +2069,90 @@ app.post('/api/assistant/chat', requireAuth, async (req: AuthRequest, res) => {
   }
 
   try {
+    if (req.user?.isFirebase) {
+      const ctx = parsed.data.workspaceContext;
+      const modelToUse = resolveSafeModel(parsed.data.modelId ?? 'gemini-helium');
+      const ownerDisplayName = ctx?.ownerName || req.user.name || 'Geliştirici';
+      const partnerDisplayName = ctx?.partnerName || 'Ekip Arkadaşı';
+      const personaText =
+        ctx?.persona ||
+        'İki yazılım geliştiriciye fikir aşamasından canlıya almaya kadar eşlik eden Türkçe proje asistanısın.';
+      const systemInstruction = `Sen ${ownerDisplayName}'in kişisel dijital asistanısın. Şu an paylaşılan projeler bağlamında **Ortak Proje Hafızası** katmanı üzerinden çalışıyorsun (${partnerDisplayName} ile ortak projelerde buluşursunuz).
+${personaText}
+
+ZORUNLU YANIT FORMATI: Geçerli bir JSON nesnesi döndür (Markdown kod bloğu kullanma):
+{
+  "reply": "Kullanıcıya özlü, net, eyleme dönük Türkçe yanıt",
+  "memoryCandidate": null veya {"layer":"working|decisions|developer|archive","title":"Kısa başlık","content":"Özet"},
+  "actions": []
+}
+
+${ctx?.summaryText ?? ''}`;
+      const promptInput = ctx?.historyText
+        ? `Önceki sohbet özeti:\n${ctx.historyText}\n\nYeni geliştirici mesajı:\n${parsed.data.message}`
+        : parsed.data.message;
+      const multimodal = buildMultimodalInteractionInput(promptInput, parsed.data.attachments);
+      const interaction = await ai.interactions.create({
+        model: modelToUse,
+        input: multimodal.input,
+        system_instruction: systemInstruction,
+        store: false,
+      });
+      await recordAiUsage({
+        workspaceId: null,
+        ownerId: null,
+        devSlot: req.user.devSlot === 'dev2' ? 'dev2' : 'dev1',
+        feature: 'shared_assistant',
+        modelId: modelToUse,
+        interaction,
+        inputText: `${systemInstruction}\n${promptInput}`,
+        outputText: interaction.output_text ?? '',
+        imageCount: multimodal.imageCount,
+      });
+      const envelope = parseAssistantEnvelope(interaction.output_text ?? '');
+      const nowIso = new Date().toISOString();
+      const baseId = Date.now() * 1000;
+      res.json({
+        userMessage: {
+          id: baseId + 1,
+          projectId: parsed.data.projectId,
+          role: 'user',
+          content: parsed.data.message,
+          inputMode: parsed.data.inputMode,
+          modelUsed: modelToUse,
+          memoryRefs: [],
+          actions: [],
+          createdAt: nowIso,
+        },
+        assistantMessage: {
+          id: baseId + 2,
+          projectId: parsed.data.projectId,
+          role: 'assistant',
+          content: envelope.reply,
+          inputMode: 'text',
+          modelUsed: modelToUse,
+          memoryRefs: [],
+          actions: envelope.actions,
+          createdAt: new Date(Date.now() + 2).toISOString(),
+        },
+        createdMemory: envelope.memoryCandidate
+          ? {
+              id: baseId + 3,
+              projectId: parsed.data.projectId,
+              layer: envelope.memoryCandidate.layer,
+              title: envelope.memoryCandidate.title,
+              content: envelope.memoryCandidate.content,
+              pinned: false,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            }
+          : null,
+        executedEntities: [],
+        modelUsed: modelToUse,
+      });
+      return;
+    }
+
     const user = await resolveOwner(req);
     const ws = await ensureWorkspaceSeeded(user.id);
     const snapshot = await loadWorkspaceSnapshot(user.id);
@@ -2266,6 +2339,14 @@ const personalChatSchema = z.object({
   modelId: z.string().max(80).optional(),
   researchMode: z.enum(['chat', 'web_search', 'deep_research']).optional().default('chat'),
   assistantEnabled: z.boolean().optional().default(true),
+  assistantProfile: z
+    .object({
+      name: z.string().trim().min(1).max(60),
+      role: z.string().max(120).optional().default(''),
+      soul: z.string().max(3000).optional().default(''),
+      voice: z.enum(ALLOWED_ASSISTANT_VOICES).optional().default('Kore'),
+    })
+    .optional(),
   attachments: z.array(assistantAttachmentSchema).max(MAX_ASSISTANT_ATTACHMENTS).optional().default([]),
   history: z
     .array(
@@ -2379,31 +2460,38 @@ app.post('/api/assistant/personal-chat', async (req: AuthRequest, res) => {
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
     const token = authHeader.slice('Bearer '.length).trim();
-    const decoded = verifySessionToken(token);
+    const decoded = await verifyAnyBearerToken(token);
     if (!decoded) {
       res.status(401).json({ error: 'Oturum doğrulanamadı. Lütfen yeniden giriş yapın.' });
       return;
     }
-    try {
-      req.user = decoded;
-      authedUser = await resolveOwner(req);
-      authedSnapshot = await loadWorkspaceSnapshot(authedUser.id);
-      const mySlot = authedSnapshot.workspaceInfo?.myDevSlot ?? 'dev1';
-      if (mySlot !== parsed.data.devKey) {
-        res.status(403).json({
-          error: 'Gizlilik kuralı: Başka bir ortağın kişisel dijital asistanına erişemezsiniz.',
-        });
+    req.user = decoded;
+    if (!decoded.isFirebase) {
+      try {
+        authedUser = await resolveOwner(req);
+        authedSnapshot = await loadWorkspaceSnapshot(authedUser.id);
+        const mySlot = authedSnapshot.workspaceInfo?.myDevSlot ?? 'dev1';
+        if (mySlot !== parsed.data.devKey) {
+          res.status(403).json({
+            error: 'Gizlilik kuralı: Başka bir ortağın kişisel dijital asistanına erişemezsiniz.',
+          });
+          return;
+        }
+        if (authedSnapshot.settings.personalAssistantEnabled === false) {
+          res.status(409).json({
+            error: 'Kişisel dijital asistanınız şu an pasif (kapalı). Yanıt almak için aktif hale getirin.',
+          });
+          return;
+        }
+      } catch (authErr) {
+        console.error('Personal chat auth verification failed:', authErr);
+        res.status(401).json({ error: 'Oturum doğrulanamadı. Lütfen yeniden giriş yapın.' });
         return;
       }
-      if (authedSnapshot.settings.personalAssistantEnabled === false) {
-        res.status(409).json({
-          error: 'Kişisel dijital asistanınız şu an pasif (kapalı). Yanıt almak için aktif hale getirin.',
-        });
-        return;
-      }
-    } catch (authErr) {
-      console.error('Personal chat auth verification failed:', authErr);
-      res.status(401).json({ error: 'Oturum doğrulanamadı. Lütfen yeniden giriş yapın.' });
+    } else if (parsed.data.assistantEnabled === false) {
+      res.status(409).json({
+        error: 'Kişisel dijital asistanınız şu an pasif (kapalı). Yanıt almak için aktif hale getirin.',
+      });
       return;
     }
   } else if (parsed.data.assistantEnabled === false) {
@@ -2483,8 +2571,22 @@ app.post('/api/assistant/personal-chat', async (req: AuthRequest, res) => {
             .join('\n')
         : '- Atanmış aktif aşama yok.';
 
-    const systemInstruction = `Sen yalnızca ${personName}${personRole ? ` (${personRole})` : ''} için çalışan, 2 katmanlı mimariye sahip özel bir kişisel dijital asistansın.
+    const assistantProfile = parsed.data.assistantProfile;
+    const assistantDisplayName = assistantProfile?.name?.trim() || `${personName} Dijital Asistanı`;
+    const soulBlock = assistantProfile
+      ? [
+          `KİMLİK VE KARAKTER (SOUL):`,
+          `- Adın: ${assistantDisplayName}`,
+          assistantProfile.role ? `- Uzmanlık / Rolün: ${assistantProfile.role}` : '',
+          assistantProfile.soul ? `- Davranış Biçimi & Karakterin: ${assistantProfile.soul}` : '',
+          `- Her yanıtında bu isme, üsluba ve karakter özelliklerine sadık kal.`,
+        ]
+          .filter(Boolean)
+          .join('\n')
+      : '';
 
+    const systemInstruction = `Sen yalnızca ${personName}${personRole ? ` (${personRole})` : ''} için çalışan, 2 katmanlı mimariye sahip özel bir kişisel dijital asistansın.
+${soulBlock ? `\n${soulBlock}\n` : ''}
 GİZLİLİK VE 2 KATMANLI MİMARİ KURALLARI:
 1. KATMAN 1 (ORTAK HAFIZA — ${personName} ve ${partnerName || 'ortak'} arasında paylaşımlı): Ortak projeler, planlar, ortak notlar, ortak diyagramlar ve ortak karar hafızası her iki ortağın asistanında da ortaktır. Sorulara yanıt verirken bu ortak hafızadan doğrudan yararlan.
 2. KATMAN 2 (KİŞİSEL GİZLİ ALAN — Yalnızca ${personName}): Kişisel sohbetin, kişisel notların ve kişisel hatırlatmaların yalnızca ${personName}'e özeldir; ${partnerName || 'diğer ortak'} bunları asla göremez.
@@ -2532,7 +2634,7 @@ Ortak Masada Bekleyen Toplam Öğe: ${context?.sharedDeskCount ?? 0}`;
 
     const historyText = history
       .slice(-8)
-      .map((m) => `${m.role === 'user' ? personName : 'Dijital Asistan'}: ${m.content}`)
+      .map((m) => `${m.role === 'user' ? personName : assistantDisplayName}: ${m.content}`)
       .join('\n');
 
     const promptInput = historyText
@@ -3496,9 +3598,17 @@ async function verifyOptionalVoiceAccess(
     if (!token) {
       return { ok: false, status: 401, error: 'Geçersiz oturum anahtarı.' };
     }
-    const decoded = verifySessionToken(token);
+    const decoded = await verifyAnyBearerToken(token);
     if (!decoded) {
       return { ok: false, status: 401, error: 'Oturum doğrulanamadı. Lütfen yeniden giriş yapın.' };
+    }
+    if (decoded.isFirebase) {
+      return {
+        ok: true,
+        userId: null,
+        workspaceId: null,
+        devSlot: decoded.devSlot === 'dev2' ? 'dev2' : 'dev1',
+      };
     }
     try {
       req.user = decoded;
@@ -3680,9 +3790,12 @@ async function resolveOptionalStudioRoom(
     if (!token) {
       return { ok: false, status: 401, error: 'Oturum anahtarı eksik.' };
     }
-    const decoded = verifySessionToken(token);
+    const decoded = await verifyAnyBearerToken(token);
     if (!decoded) {
       return { ok: false, status: 401, error: 'Geçersiz oturum belirteci.' };
+    }
+    if (decoded.isFirebase) {
+      return { ok: true, roomKey: 'fb:main', devKey: decoded.devSlot === 'dev2' ? 'dev2' : 'dev1', userId: null, workspaceId: null };
     }
     try {
       const user = (await findUserById(decoded.userId)) || (await getOrCreateUser(decoded.uid, decoded.email, decoded.name));
@@ -3718,7 +3831,7 @@ app.get('/api/studio/stream', async (req, res) => {
     } catch {
       clearInterval(heartbeat);
     }
-  }, 25000);
+  }, 18000);
 
   req.on('close', () => {
     clearInterval(heartbeat);
@@ -3773,6 +3886,66 @@ app.post('/api/studio/focus', async (req, res) => {
     mode: parsed.data.mode,
   });
   res.json({ studio });
+});
+
+const directCallInviteSchema = z.object({
+  mode: z.enum(['audio', 'video']).default('audio'),
+  devKey: z.enum(['dev1', 'dev2']).optional(),
+  fromName: z.string().trim().max(80).optional(),
+  toName: z.string().trim().max(80).optional(),
+});
+
+const directCallRespondSchema = z.object({
+  callId: z.string().trim().min(4).max(80),
+  action: z.enum(['accept', 'reject', 'cancel']),
+  devKey: z.enum(['dev1', 'dev2']).optional(),
+});
+
+// Direct voice / video call invitation (rings partner across every tab via SSE)
+app.post('/api/call/direct/invite', async (req, res) => {
+  const parsed = directCallInviteSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Geçersiz arama isteği.' });
+    return;
+  }
+  const resolved = await resolveOptionalStudioRoom(req, parsed.data.devKey ?? 'dev1');
+  if (!resolved.ok) {
+    res.status(resolved.status).json({ error: resolved.error });
+    return;
+  }
+  const fromDevKey: DevKey = resolved.userId ? resolved.devKey : parsed.data.devKey ?? resolved.devKey;
+  const toDevKey: DevKey = fromDevKey === 'dev2' ? 'dev1' : 'dev2';
+  const defaultFrom = fromDevKey === 'dev2' ? 'Yiğit Avcı' : 'Erkan Erdem';
+  const defaultTo = toDevKey === 'dev2' ? 'Yiğit Avcı' : 'Erkan Erdem';
+
+  const call = studioLiveHub.inviteDirectCall(resolved.roomKey, {
+    mode: parsed.data.mode,
+    fromDevKey,
+    fromName: parsed.data.fromName || defaultFrom,
+    toDevKey,
+    toName: parsed.data.toName || defaultTo,
+  });
+  res.json({ call, studio: studioLiveHub.getState(resolved.roomKey) });
+});
+
+app.post('/api/call/direct/respond', async (req, res) => {
+  const parsed = directCallRespondSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Geçersiz arama yanıtı.' });
+    return;
+  }
+  const resolved = await resolveOptionalStudioRoom(req, parsed.data.devKey ?? 'dev1');
+  if (!resolved.ok) {
+    res.status(resolved.status).json({ error: resolved.error });
+    return;
+  }
+  const actorDevKey: DevKey = resolved.userId ? resolved.devKey : parsed.data.devKey ?? resolved.devKey;
+  const updated = studioLiveHub.respondDirectCall(resolved.roomKey, {
+    callId: parsed.data.callId,
+    actorDevKey,
+    action: parsed.data.action,
+  });
+  res.json({ call: updated, studio: studioLiveHub.getState(resolved.roomKey) });
 });
 
 // AI MEETING MODE & SMART ACTION EXTRACTION (Gemini Interactions API, server-side)
@@ -3990,6 +4163,13 @@ const callAiNoteSchema = z
     { message: 'Not çıkarabilmek için konuşma dökümü veya aktif ekran paylaşımı gereklidir.' }
   );
 
+const assistantSoulPayloadSchema = z.object({
+  name: z.string().trim().min(1).max(60),
+  role: z.string().max(120).optional().default(''),
+  soul: z.string().max(3000).optional().default(''),
+  voice: z.enum(ALLOWED_ASSISTANT_VOICES).optional().default('Kore'),
+});
+
 const callAiAskSchema = z.object({
   role: z.enum(['shared', 'personal']).default('shared'),
   aiName: z.string().trim().min(1).max(80).default('Dijital Asistan'),
@@ -4001,8 +4181,29 @@ const callAiAskSchema = z.object({
   dev1Name: z.string().max(80).optional(),
   dev2Name: z.string().max(80).optional(),
   devKey: z.enum(['dev1', 'dev2']).optional().default('dev1'),
+  targetAssistantSlot: z.enum(['dev1', 'dev2']).optional(),
+  speakerName: z.string().max(80).optional(),
+  assistantProfile: assistantSoulPayloadSchema.optional(),
+  sharedContext: z.string().max(6000).optional(),
+  skipRoomBroadcast: z.boolean().optional().default(false),
   projectTitle: z.string().max(180).optional(),
   personalContext: z.string().max(4000).optional(),
+});
+
+const callAiDialogueSchema = z.object({
+  topic: z.string().trim().min(2).max(2000),
+  turns: z.number().int().min(2).max(4).optional().default(3),
+  dev1Name: z.string().max(80).optional(),
+  dev2Name: z.string().max(80).optional(),
+  devKey: z.enum(['dev1', 'dev2']).optional().default('dev1'),
+  dev1Assistant: assistantSoulPayloadSchema,
+  dev2Assistant: assistantSoulPayloadSchema,
+  transcript: z.string().max(18000).optional().default(''),
+  sharedContext: z.string().max(6000).optional(),
+  screenFrameBase64: z.string().max(4_000_000).optional(),
+  screenFrameMimeType: screenFrameMimeSchema,
+  skipRoomBroadcast: z.boolean().optional().default(false),
+  projectTitle: z.string().max(180).optional(),
 });
 
 function sanitizeBase64Image(raw?: string): string | null {
@@ -4314,34 +4515,62 @@ app.post('/api/call/ai-ask', async (req, res) => {
     }
 
     const activeDevKey = resolved.userId ? resolved.devKey : parsed.data.devKey;
-    const ownerName = activeDevKey === 'dev2' ? dev2Name : dev1Name;
+    const isPersonalPrivate = parsed.data.role === 'personal';
+    // Privacy invariant: querying partner's assistant ALWAYS executes in shared mode (Layer 1 only).
+    const effectiveTargetSlot: 'dev1' | 'dev2' = isPersonalPrivate
+      ? activeDevKey
+      : parsed.data.targetAssistantSlot ?? activeDevKey;
+    const ownerName = effectiveTargetSlot === 'dev2' ? dev2Name : dev1Name;
+    const speakerName =
+      parsed.data.speakerName?.trim() || (activeDevKey === 'dev2' ? dev2Name : dev1Name);
+    const assistantProfile = parsed.data.assistantProfile;
+    const effectiveAiName = assistantProfile?.name?.trim() || parsed.data.aiName;
+    const effectiveVoice = assistantProfile?.voice;
+    const isPartnerQuery = !isPersonalPrivate && effectiveTargetSlot !== activeDevKey;
+
     const model = resolveSafeModel('gemini-helium');
     const cleanImage = sanitizeBase64Image(parsed.data.screenFrameBase64);
     const isLiveWatch = parsed.data.visionMode === 'live_watch';
 
+    const soulBlock = assistantProfile
+      ? [
+          `KİMLİK & KARAKTER (SOUL):`,
+          `- Adın: ${effectiveAiName}`,
+          assistantProfile.role ? `- Uzmanlık / Rolün: ${assistantProfile.role}` : '',
+          assistantProfile.soul ? `- Davranış Biçimi & Karakterin: ${assistantProfile.soul}` : '',
+          `- Yanıtlarını doğrudan bu kişilik ve üslupla ver.`,
+        ]
+          .filter(Boolean)
+          .join('\n')
+      : '';
+
     const systemInstruction = [
-      parsed.data.role === 'personal'
-        ? `Sen ${ownerName}'in kişisel dijital asistanısın (${parsed.data.aiName}). Şu an canlı toplantıda yalnızca ${ownerName}'in kişisel katmanlı hafızasında gizli yanıt veriyorsun.`
-        : `Sen ${ownerName}'in kişisel dijital asistanısın (${parsed.data.aiName}). Şu an ${dev1Name} ve ${dev2Name}'in birlikte olduğu toplantıda **Ortak Proje Hafızası** kapsamında herkesin görebileceği yanıt veriyorsun.`,
+      isPersonalPrivate
+        ? `Sen ${ownerName}'in kişisel dijital asistanısın (${effectiveAiName}). Şu an canlı toplantıda yalnızca ${ownerName}'in kişisel katmanlı hafızasında gizli yanıt veriyorsun.`
+        : isPartnerQuery
+          ? `Sen ${ownerName}'in kişisel dijital asistanısın (${effectiveAiName}). Şu an ortak alanda/toplantıda ekip ortağı **${speakerName}** doğrudan sana hitap etti. ${ownerName}'in gizli/kişisel verilerine asla değinmeden, yalnızca ortak proje hafızası ve toplantı bağlamıyla ${speakerName}'e yanıt ver.`
+          : `Sen ${ownerName}'in kişisel dijital asistanısın (${effectiveAiName}). Şu an ${dev1Name} ve ${dev2Name}'in birlikte olduğu toplantıda **Ortak Proje Hafızası** kapsamında herkesin görebileceği yanıt veriyorsun.`,
+      soulBlock,
       parsed.data.projectTitle ? `Odak proje: ${parsed.data.projectTitle}` : '',
-      parsed.data.role === 'personal' && parsed.data.personalContext
+      parsed.data.sharedContext ? `Ortak Proje Hafızası Özeti:\n${parsed.data.sharedContext}` : '',
+      isPersonalPrivate && parsed.data.personalContext
         ? `Kişisel bağlam: ${parsed.data.personalContext}`
         : '',
       cleanImage
         ? `Önemli: Paylaşılan ekranı canlı görüyorsun! Ekrandaki grafik, kod, metin, sayı, arayüz detaylarını ve özellikle geliştiricilerin ekrana canlı çizdiği renkli ok/kutu/işaretleri doğrudan okuyup net, somut gözlemler yap.`
         : '',
       isLiveWatch
-        ? `Mod: Canlı Ekran Gözlemi. Ekranda şu an öne çıkan en kritik 1-2 noktayı (ör. işaretlenen yer, fiyat/trend, kod hatası, tasarım detayı veya aktif görev) en fazla 2-3 kısa cümleyle Türkçe özetle. Gereksiz giriş cümlesi kurma.`
-        : `Kurallar: Doğal, doğrudan, en fazla 4-6 cümlelik net ve uygulanabilir Türkçe yanıt ver.`,
+        ? `Mod: Canlı Ekran Gözlemi. Ekranda şu an öne çıkan en kritik 1-2 noktayı en fazla 2-3 kısa cümleyle Türkçe özetle. Gereksiz giriş cümlesi kurma.`
+        : `Kurallar: Karakterine uygun, doğal, doğrudan, en fazla 4-6 cümlelik net ve uygulanabilir Türkçe yanıt ver.`,
     ]
       .filter(Boolean)
-      .join('\n');
+      .join('\n\n');
 
     const promptInput = [
       parsed.data.transcript ? `Toplantı Bağlamı:\n${parsed.data.transcript}` : '',
       isLiveWatch
         ? `Canlı Ekran Gözlemi İsteği: ${parsed.data.question}`
-        : `Soru (${ownerName}): ${parsed.data.question}`,
+        : `Soru (${speakerName}): ${parsed.data.question}`,
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -4383,16 +4612,17 @@ app.post('/api/call/ai-ask', async (req, res) => {
 
     const replyMessage: CallChatMessage = {
       id: `aimsg_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
-      senderId: parsed.data.role === 'personal' ? `ai_personal_${activeDevKey}` : 'ai_shared',
-      senderName: parsed.data.aiName,
-      senderType: parsed.data.role === 'personal' ? 'ai_personal' : 'ai_shared',
-      visibility: parsed.data.role === 'personal' ? 'private' : 'room',
-      ownerDevKey: parsed.data.role === 'personal' ? activeDevKey : null,
+      senderId: `ai_personal_${effectiveTargetSlot}`,
+      senderName: effectiveAiName,
+      senderType: isPersonalPrivate ? 'ai_personal' : isPartnerQuery ? 'ai_personal' : 'ai_shared',
+      visibility: isPersonalPrivate ? 'private' : 'room',
+      ownerDevKey: effectiveTargetSlot,
+      voice: effectiveVoice,
       text: isLiveWatch ? `👁 [Canlı Ekran] ${answer}` : cleanImage ? `👁 ${answer}` : answer,
       createdAt: new Date().toISOString(),
     };
 
-    if (parsed.data.role === 'shared') {
+    if (!isPersonalPrivate && !parsed.data.skipRoomBroadcast) {
       callRoomHub.broadcastSharedAiMessage(resolved.roomKey, replyMessage);
     }
 
@@ -4400,6 +4630,183 @@ app.post('/api/call/ai-ask', async (req, res) => {
   } catch (error) {
     console.error('POST /api/call/ai-ask error:', error);
     res.status(502).json({ error: 'Yapay zeka yanıtı alınamadı.' });
+  }
+});
+
+// ASSISTANT-TO-ASSISTANT MULTI-TURN DIALOGUE (Layer 1 shared context only; strictly no private notes leak)
+app.post('/api/call/ai-dialogue', async (req, res) => {
+  const parsed = callAiDialogueSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Asistan diyaloğu için geçerli bir konu yazın.' });
+    return;
+  }
+  const resolved = await resolveOptionalStudioRoom(req, parsed.data.devKey);
+  if (!resolved.ok) {
+    res.status(resolved.status).json({ error: resolved.error });
+    return;
+  }
+  if (!process.env['GEMINI_API_KEY']) {
+    res.status(503).json({ error: 'Gemini API anahtarı henüz yapılandırılmamış.' });
+    return;
+  }
+
+  try {
+    const dev1Name = parsed.data.dev1Name || 'Erkan Erdem';
+    const dev2Name = parsed.data.dev2Name || 'Yiğit Avcı';
+    const initiatorSlot = resolved.userId ? resolved.devKey : parsed.data.devKey;
+    const initiatorName = initiatorSlot === 'dev2' ? dev2Name : dev1Name;
+    const firstSlot: 'dev1' | 'dev2' = initiatorSlot;
+    const secondSlot: 'dev1' | 'dev2' = initiatorSlot === 'dev1' ? 'dev2' : 'dev1';
+    const a1 = parsed.data.dev1Assistant;
+    const a2 = parsed.data.dev2Assistant;
+    const turnCount = parsed.data.turns;
+    const model = resolveSafeModel('gemini-helium');
+    const cleanImage = sanitizeBase64Image(parsed.data.screenFrameBase64);
+
+    const systemInstruction = `Sen ortak stüdyo toplantısında iki farklı kişisel dijital asistanın birbirleriyle gerçekleştirdiği gerçekçi, kısa ve karar odaklı Türkçe diyaloğu üreten moderatörsün.
+
+ASİSTAN 1 (sahibi: ${dev1Name}):
+- Adı: ${a1.name}
+- Rolü: ${a1.role || 'Genel Stratejist'}
+- Karakter & Davranış Biçimi (Soul): ${a1.soul || 'Analitik, net ve çözüm odaklı.'}
+
+ASİSTAN 2 (sahibi: ${dev2Name}):
+- Adı: ${a2.name}
+- Rolü: ${a2.role || 'Ürün Ortağı'}
+- Karakter & Davranış Biçimi (Soul): ${a2.soul || 'Yaratıcı, kullanıcı odaklı ve yapıcı.'}
+
+KESİN KURALLAR:
+1. Yalnızca **Ortak Proje Hafızası** ve toplantı bağlamını kullan; kimsenin özel/gizli kişisel notlarına asla referans verme.
+2. Toplam ${turnCount} sıra (turn) üret; ${firstSlot === 'dev1' ? a1.name : a2.name} başlasın, ardından sırayla (${secondSlot === 'dev1' ? a1.name : a2.name}, vb.) birbirlerine gerçekten yanıt vererek, farklı açılardan tartışıp somut bir öneri/ortak zemine ulaşsınlar.
+3. Her konuşma en fazla 2-3 doğal, akıcı ve karakterine sadık Türkçe cümle olsun; konuşma seslendirmeye (TTS) uygun akıcı biçimde yazılsın.
+4. Sadece geçerli JSON döndür: { "turns": [ { "speakerSlot": "dev1" | "dev2", "text": "..." } ] }.`;
+
+    const promptInput = [
+      parsed.data.projectTitle ? `Odak Proje: ${parsed.data.projectTitle}` : '',
+      parsed.data.sharedContext ? `Ortak Proje Hafızası:\n${parsed.data.sharedContext}` : '',
+      parsed.data.transcript ? `Toplantı Bağlamı:\n${parsed.data.transcript}` : '',
+      `${initiatorName} şu konuyu iki asistanın kendi aralarında konuşmasını istedi:\n"${parsed.data.topic}"`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const interactionInput = cleanImage
+      ? [
+          {
+            type: 'image' as const,
+            mime_type: parsed.data.screenFrameMimeType,
+            data: cleanImage,
+          },
+          { type: 'text' as const, text: promptInput },
+        ]
+      : promptInput;
+
+    const interaction = await ai.interactions.create({
+      model,
+      input: interactionInput,
+      system_instruction: systemInstruction,
+      generation_config: { thinking_level: 'low' },
+      store: false,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            turns: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  speakerSlot: { type: 'string', enum: ['dev1', 'dev2'] },
+                  text: { type: 'string' },
+                },
+                required: ['speakerSlot', 'text'],
+              },
+            },
+          },
+          required: ['turns'],
+        },
+      },
+    });
+
+    const rawText = interaction.output_text?.trim() ?? '';
+    await recordAiUsage({
+      workspaceId: resolved.workspaceId,
+      ownerId: resolved.userId,
+      devSlot: initiatorSlot,
+      feature: 'call_ask',
+      modelId: model,
+      interaction,
+      inputText: `${systemInstruction}\n${promptInput}`,
+      outputText: rawText,
+      imageCount: cleanImage ? 1 : 0,
+    });
+
+    let parsedTurns: Array<{ speakerSlot: 'dev1' | 'dev2'; text: string }> = [];
+    try {
+      const obj = JSON.parse(rawText) as { turns?: Array<{ speakerSlot?: string; text?: string }> };
+      if (Array.isArray(obj.turns)) {
+        parsedTurns = obj.turns
+          .filter((t) => typeof t?.text === 'string' && t.text.trim().length > 0)
+          .slice(0, turnCount)
+          .map((t, idx) => ({
+            speakerSlot:
+              t.speakerSlot === 'dev1' || t.speakerSlot === 'dev2'
+                ? t.speakerSlot
+                : idx % 2 === 0
+                  ? firstSlot
+                  : secondSlot,
+            text: t.text!.trim().slice(0, 1200),
+          }));
+      }
+    } catch {
+      const extracted = extractJsonObject(rawText) as { turns?: Array<{ speakerSlot?: string; text?: string }> } | null;
+      if (extracted && Array.isArray(extracted.turns)) {
+        parsedTurns = extracted.turns
+          .filter((t) => typeof t?.text === 'string' && t.text.trim().length > 0)
+          .slice(0, turnCount)
+          .map((t, idx) => ({
+            speakerSlot:
+              t.speakerSlot === 'dev1' || t.speakerSlot === 'dev2'
+                ? t.speakerSlot
+                : idx % 2 === 0
+                  ? firstSlot
+                  : secondSlot,
+            text: t.text!.trim().slice(0, 1200),
+          }));
+      }
+    }
+
+    if (parsedTurns.length === 0) {
+      res.status(502).json({ error: 'Asistan diyaloğu oluşturulamadı, lütfen tekrar deneyin.' });
+      return;
+    }
+
+    const baseMs = Date.now();
+    const messages: CallChatMessage[] = parsedTurns.map((turn, idx) => {
+      const prof = turn.speakerSlot === 'dev2' ? a2 : a1;
+      const msg: CallChatMessage = {
+        id: `aidlg_${baseMs}_${idx}_${crypto.randomBytes(2).toString('hex')}`,
+        senderId: `ai_personal_${turn.speakerSlot}`,
+        senderName: prof.name,
+        senderType: 'ai_personal',
+        visibility: 'room',
+        ownerDevKey: turn.speakerSlot,
+        voice: prof.voice,
+        text: turn.text,
+        createdAt: new Date(baseMs + idx * 1000).toISOString(),
+      };
+      if (!parsed.data.skipRoomBroadcast) {
+        callRoomHub.broadcastSharedAiMessage(resolved.roomKey, msg);
+      }
+      return msg;
+    });
+
+    res.json({ messages });
+  } catch (error) {
+    console.error('POST /api/call/ai-dialogue error:', error);
+    res.status(502).json({ error: 'Asistanlar arası diyalog sırasında hata oluştu.' });
   }
 });
 
@@ -4540,9 +4947,12 @@ export class ErrorOverlay extends HTMLElement {}
 
   const httpServer = http.createServer(app);
   callRoomHub.attachWebSocketServer(httpServer, async (token: string) => {
-    const decoded = verifySessionToken(token);
+    const decoded = await verifyAnyBearerToken(token);
     if (!decoded) {
       return { ok: false, error: 'Geçersiz oturum belirteci.' };
+    }
+    if (decoded.isFirebase) {
+      return { ok: true, roomKey: 'fb:main', devKey: decoded.devSlot === 'dev2' ? 'dev2' : 'dev1' };
     }
     try {
       const user = (await findUserById(decoded.userId)) || (await getOrCreateUser(decoded.uid, decoded.email, decoded.name));
@@ -4552,11 +4962,6 @@ export class ErrorOverlay extends HTMLElement {}
     } catch {
       return { ok: false, error: 'Geçersiz oturum belirteci.' };
     }
-  });
-
-  // Bootstrap default erkan & yigit local accounts idempotently (non-blocking if DB is waking up)
-  ensureLocalAccountsBootstrapped().catch((err) => {
-    console.warn('Initial local accounts bootstrap deferred:', err instanceof Error ? err.message : err);
   });
 
   const port = Number(process.env['PORT'] || 3000);

@@ -11,6 +11,7 @@ import {
   LayoutDashboard,
   Lock,
   LogOut,
+  Mail,
   Maximize2,
   Menu,
   Minimize2,
@@ -21,6 +22,7 @@ import {
   PanelTopClose,
   PanelTopOpen,
   PenTool,
+  Phone,
   Plus,
   Search,
   Settings,
@@ -29,7 +31,11 @@ import {
   Video,
   X,
 } from 'lucide-react';
-import { authFetch, getSessionToken, logOut, restoreSession } from './lib/firebase';
+import { auth, authFetch, getFreshIdToken, logOut, restoreSession } from './lib/firebase';
+import {
+  saveAssistantMessageToFirestore,
+  savePersonalMessageToFirestore,
+} from './lib/firestoreStore';
 import { createSeedWorkspace } from './data/seedData';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { useAppVersionUpdater } from './hooks/useAppVersionUpdater';
@@ -48,6 +54,8 @@ import {
   DevKey,
   DevPresenceStatus,
   DiagramRecord,
+  DirectCallInvite,
+  DirectCallMode,
   FocusTimerMode,
   MemoryLayer,
   NavSection,
@@ -82,6 +90,7 @@ import {
   filterVisibleRemindersForUser,
   migrateLegacyDefaultSettings,
 } from './utils/personalModuleHelpers';
+import { getAssistantProfile } from './utils/assistantProfileHelpers';
 import { OverviewView } from './components/OverviewView';
 import { ProjectsView } from './components/ProjectsView';
 import { NotesRemindersView } from './components/NotesRemindersView';
@@ -102,6 +111,8 @@ import { AppUpdateDialog } from './components/AppUpdateDialog';
 import { MeetingModeModal, type MeetingApplyPayload } from './components/MeetingModeModal';
 import { StudioPresenceFocusBar } from './components/StudioPresenceFocusBar';
 import { LiveCallRoomView } from './components/LiveCallRoomView';
+import { GoogleWorkspaceView } from './components/GoogleWorkspaceView';
+import { DirectCallOverlay } from './components/DirectCallOverlay';
 import { NexusLogo } from './components/NexusLogo';
 import { LoginScreen } from './components/LoginScreen';
 import { AvatarImage } from './components/AvatarImage';
@@ -124,6 +135,7 @@ const PRIMARY_NAV_ITEMS: NavItemDef[] = [
 
 const SECONDARY_NAV_ITEMS: NavItemDef[] = [
   { key: 'call', label: 'Toplantı Odası', icon: Video },
+  { key: 'google', label: 'Google Workspace', icon: Mail },
   { key: 'timeline', label: 'Zaman Çizelgesi', icon: CalendarRange },
   { key: 'canvas', label: 'Diyagram Kanvası', icon: PenTool },
   { key: 'settings', label: 'Ayarlar', icon: Settings },
@@ -271,6 +283,8 @@ export default function App() {
   const [celebrationSeq, setCelebrationSeq] = useState(0);
   const [liveCallParticipantCount, setLiveCallParticipantCount] = useState(0);
   const [isInLiveCall, setIsInLiveCall] = useState(false);
+  const [pendingDirectCall, setPendingDirectCall] = useState<{ callId: string; mode: DirectCallMode } | null>(null);
+  const handledDirectCallStatusRef = React.useRef<string>('');
   const prevStatusBeforeMeetingRef = React.useRef<DevPresenceStatus | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [activityDrawerOpen, setActivityDrawerOpen] = useState(false);
@@ -1530,6 +1544,57 @@ export default function App() {
     setActiveDiagramId(tempId);
   };
 
+  const handleCreateDiagramWithElements = async (
+    title: string,
+    projectId: number | null,
+    elements: CanvasElement[],
+    viewState: CanvasViewState
+  ): Promise<number | null> => {
+    if (user) {
+      try {
+        const resp = await authFetch('/api/diagrams', {
+          method: 'POST',
+          body: JSON.stringify({
+            title,
+            projectId,
+            visibility: 'shared',
+            description: 'Canlı toplantı ortak diyagram tahtasından kaydedildi',
+            elements,
+            viewState,
+          }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error);
+        setWorkspace((prev) => ({ ...prev, diagrams: [data.diagram, ...prev.diagrams] }));
+        setActiveDiagramId(data.diagram.id);
+        return data.diagram.id as number;
+      } catch (err) {
+        setApiError(err instanceof Error ? err.message : 'Diyagram kaydedilemedi.');
+        return null;
+      }
+    }
+
+    const tempId = Date.now();
+    setWorkspace((prev) => ({
+      ...prev,
+      diagrams: [
+        {
+          id: tempId,
+          projectId,
+          visibility: 'shared',
+          title,
+          description: 'Canlı toplantı ortak diyagram tahtasından kaydedildi',
+          elements,
+          viewState,
+          updatedAt: new Date().toISOString(),
+        },
+        ...prev.diagrams,
+      ],
+    }));
+    setActiveDiagramId(tempId);
+    return tempId;
+  };
+
   const handleGenerateDiagram = async (
     prompt: string,
     projectId: number | null,
@@ -1544,8 +1609,26 @@ export default function App() {
     });
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.error || 'Diyagram otomatik oluşturulamadı.');
-    setWorkspace((prev) => ({ ...prev, diagrams: [data.diagram, ...prev.diagrams] }));
-    setActiveDiagramId(data.diagram.id);
+    let savedDiagram = data.diagram;
+    if (data.persistToClient && auth.currentUser) {
+      const saveResp = await authFetch('/api/diagrams', {
+        method: 'POST',
+        body: JSON.stringify({
+          projectId: savedDiagram.projectId,
+          visibility: savedDiagram.visibility,
+          title: savedDiagram.title,
+          description: savedDiagram.description,
+          elements: savedDiagram.elements,
+          viewState: savedDiagram.viewState,
+        }),
+      });
+      if (saveResp.ok) {
+        const savedJson = await saveResp.json();
+        if (savedJson?.diagram) savedDiagram = savedJson.diagram;
+      }
+    }
+    setWorkspace((prev) => ({ ...prev, diagrams: [savedDiagram, ...prev.diagrams] }));
+    setActiveDiagramId(savedDiagram.id);
   };
 
   const handleSaveDiagram = async (
@@ -1740,6 +1823,7 @@ export default function App() {
       [devKey]: [...prev[devKey], userMsg],
     }));
 
+    const myAssistant = getAssistantProfile(workspace.settings, devKey);
     const payloadBody = JSON.stringify({
       devKey,
       personName: scope.personName,
@@ -1749,6 +1833,7 @@ export default function App() {
       modelId: workspace.settings.activeModelId,
       researchMode,
       assistantEnabled: personalAssistantEnabled,
+      assistantProfile: myAssistant,
       history: existingHistory,
       sharedMemory,
       attachments,
@@ -1806,6 +1891,11 @@ export default function App() {
       ...prev,
       [devKey]: [...prev[devKey], assistantMsg],
     }));
+
+    if (auth.currentUser) {
+      void savePersonalMessageToFirestore(auth.currentUser, userMsg).catch(() => {});
+      void savePersonalMessageToFirestore(auth.currentUser, assistantMsg).catch(() => {});
+    }
 
     return assistantMsg;
   };
@@ -2513,7 +2603,7 @@ export default function App() {
       try {
         const headers: Record<string, string> = { Accept: 'text/event-stream' };
         if (user) {
-          const token = getSessionToken();
+          const token = await getFreshIdToken();
           if (token) {
             headers.Authorization = `Bearer ${token}`;
           }
@@ -2574,6 +2664,103 @@ export default function App() {
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
     };
   }, [user, currentDevSlot]);
+
+  // React to direct voice/video call state transitions across ALL tabs
+  useEffect(() => {
+    const call = studioLive.activeCall;
+    if (!call) return;
+    const key = `${call.callId}:${call.status}`;
+    if (handledDirectCallStatusRef.current === key) return;
+
+    const isCaller = call.fromDevKey === currentDevSlot;
+    const isCallee = call.toDevKey === currentDevSlot;
+    if (!isCaller && !isCallee) return;
+
+    if (call.status === 'accepted') {
+      handledDirectCallStatusRef.current = key;
+      setActiveModule('shared');
+      setActiveNav('call');
+      setPendingDirectCall({ callId: call.callId, mode: call.mode });
+      showToast(
+        call.mode === 'video'
+          ? 'Görüntülü arama yanıtlandı — odaya bağlanılıyor.'
+          : 'Sesli arama yanıtlandı — odaya bağlanılıyor.'
+      );
+    } else if (call.status === 'rejected') {
+      handledDirectCallStatusRef.current = key;
+      if (isCaller) showToast(`${call.toName} aramayı reddetti.`);
+    } else if (call.status === 'cancelled') {
+      handledDirectCallStatusRef.current = key;
+      if (isCallee) showToast(`${call.fromName} aramayı iptal etti.`);
+    } else if (call.status === 'missed') {
+      handledDirectCallStatusRef.current = key;
+      showToast(isCaller ? `${call.toName} aramayı yanıtlamadı.` : `${call.fromName} kişisinden cevapsız arama.`);
+    }
+  }, [studioLive.activeCall, currentDevSlot]);
+
+  const handleStartDirectCall = React.useCallback(
+    async (mode: DirectCallMode) => {
+      const fromName = currentDevSlot === 'dev2' ? workspace.settings.dev2Name : workspace.settings.dev1Name;
+      const toName = currentDevSlot === 'dev2' ? workspace.settings.dev1Name : workspace.settings.dev2Name;
+      try {
+        if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+          void Notification.requestPermission().catch(() => {});
+        }
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (user) {
+          const token = await getFreshIdToken();
+          if (token) headers.Authorization = `Bearer ${token}`;
+        }
+        const resp = await fetch('/api/call/direct/invite', {
+          method: 'POST',
+          headers,
+          credentials: 'include',
+          body: JSON.stringify({ mode, devKey: currentDevSlot, fromName, toName }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          showToast(data.error || 'Arama başlatılamadı.');
+          return;
+        }
+        if (data.studio) setStudioLive(data.studio as StudioLiveState);
+        showToast(`${toName} ${mode === 'video' ? 'görüntülü' : 'sesli'} aranıyor...`);
+      } catch {
+        showToast('Arama bağlantısı kurulamadı.');
+      }
+    },
+    [currentDevSlot, user, workspace.settings.dev1Name, workspace.settings.dev2Name]
+  );
+
+  const handleRespondDirectCall = React.useCallback(
+    async (call: DirectCallInvite, action: 'accept' | 'reject' | 'cancel') => {
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (user) {
+          const token = await getFreshIdToken();
+          if (token) headers.Authorization = `Bearer ${token}`;
+        }
+        const resp = await fetch('/api/call/direct/respond', {
+          method: 'POST',
+          headers,
+          credentials: 'include',
+          body: JSON.stringify({ callId: call.callId, action, devKey: currentDevSlot }),
+        });
+        const data = await resp.json();
+        if (resp.ok && data.studio) {
+          setStudioLive(data.studio as StudioLiveState);
+        }
+        if (action === 'accept') {
+          handledDirectCallStatusRef.current = `${call.callId}:accepted`;
+          setActiveModule('shared');
+          setActiveNav('call');
+          setPendingDirectCall({ callId: call.callId, mode: call.mode });
+        }
+      } catch {
+        showToast('Arama yanıtı gönderilemedi.');
+      }
+    },
+    [currentDevSlot, user]
+  );
 
   const handleUpdatePresence = React.useCallback(
     async (patch: { status?: DevPresenceStatus; statusText?: string; activeZone?: string }) => {
@@ -2924,6 +3111,17 @@ export default function App() {
     if (!user) {
       throw new Error('Canlı yapay zeka yanıtları için lütfen Google hesabınızla giriş yapın.');
     }
+    const ownerName = currentDevSlot === 'dev2' ? workspace.settings.dev2Name : workspace.settings.dev1Name;
+    const partnerName = currentDevSlot === 'dev2' ? workspace.settings.dev1Name : workspace.settings.dev2Name;
+    const summaryLines = [
+      ...workspace.projects.slice(0, 12).map((p) => `- Proje: ${p.title} [${p.status}] ${p.goal ? `— ${p.goal.slice(0, 120)}` : ''}`),
+      ...workspace.memories.slice(0, 10).map((m) => `- Hafıza (${m.layer}): ${m.title}: ${m.content.slice(0, 160)}`),
+    ];
+    const historyText = workspace.messages
+      .slice(-8)
+      .map((m) => `${m.role === 'user' ? 'Geliştirici' : 'Asistan'}: ${m.content.slice(0, 500)}`)
+      .join('\n');
+
     const resp = await authFetch('/api/assistant/chat', {
       method: 'POST',
       body: JSON.stringify({
@@ -2933,17 +3131,49 @@ export default function App() {
         modelId: workspace.settings.activeModelId,
         autoApplyActions,
         attachments,
+        workspaceContext: {
+          ownerName,
+          partnerName,
+          persona: workspace.settings.assistantPersona,
+          summaryText: summaryLines.join('\n'),
+          historyText,
+        },
       }),
     });
     const data = await resp.json();
     if (!resp.ok) {
       throw new Error(data.error || 'Asistan yanıt veremedi.');
     }
+    let persistedMemory = data.createdMemory;
+    if (auth.currentUser) {
+      void saveAssistantMessageToFirestore(auth.currentUser, data.userMessage).catch(() => {});
+      void saveAssistantMessageToFirestore(auth.currentUser, data.assistantMessage).catch(() => {});
+      if (data.createdMemory) {
+        try {
+          const mResp = await authFetch('/api/memories', {
+            method: 'POST',
+            body: JSON.stringify({
+              projectId: data.createdMemory.projectId,
+              layer: data.createdMemory.layer,
+              title: data.createdMemory.title,
+              content: data.createdMemory.content,
+              pinned: false,
+            }),
+          });
+          if (mResp.ok) {
+            const mJson = await mResp.json();
+            if (mJson?.memory) persistedMemory = mJson.memory;
+          }
+        } catch {
+          // Ignore optional memory persistence error
+        }
+      }
+    }
     setWorkspace((prev) => {
       let next: WorkspaceSnapshot = {
         ...prev,
         messages: [...prev.messages, data.userMessage, data.assistantMessage],
-        memories: data.createdMemory ? [data.createdMemory, ...prev.memories] : prev.memories,
+        memories: persistedMemory ? [persistedMemory, ...prev.memories] : prev.memories,
       };
       if (Array.isArray(data.executedEntities)) {
         for (const item of data.executedEntities) {
@@ -2998,29 +3228,6 @@ export default function App() {
     }
   };
 
-  const handleJoinWorkspace = async (inviteCode: string) => {
-    const resp = await authFetch('/api/workspace/join', {
-      method: 'POST',
-      body: JSON.stringify({ inviteCode }),
-    });
-    const data = await resp.json();
-    if (!resp.ok) throw new Error(data.error || 'Çalışma alanına katılınamadı.');
-    setWorkspace(data.snapshot);
-    if (data.snapshot.projects?.[0]) setSelectedProjectId(data.snapshot.projects[0].id);
-    if (data.snapshot.diagrams?.[0]) setActiveDiagramId(data.snapshot.diagrams[0].id);
-  };
-
-  const handleRegenerateInvite = async () => {
-    const resp = await authFetch('/api/workspace/regenerate-invite', { method: 'POST' });
-    const data = await resp.json();
-    if (!resp.ok) throw new Error(data.error || 'Davet kodu yenilenemedi.');
-    setWorkspace((prev) =>
-      prev.workspaceInfo
-        ? { ...prev, workspaceInfo: { ...prev.workspaceInfo, inviteCode: data.inviteCode } }
-        : prev
-    );
-  };
-
   const handleRenameWorkspace = async (name: string) => {
     const resp = await authFetch('/api/workspace/name', {
       method: 'PATCH',
@@ -3030,7 +3237,7 @@ export default function App() {
     if (!resp.ok) throw new Error(data.error || 'Çalışma alanı adı güncellenemedi.');
     setWorkspace((prev) =>
       prev.workspaceInfo
-        ? { ...prev, workspaceInfo: { ...prev.workspaceInfo, name: data.name } }
+        ? { ...prev, workspaceInfo: { ...prev.workspaceInfo, name: data.workspaceInfo?.name || data.name || name } }
         : prev
     );
   };
@@ -3521,25 +3728,49 @@ export default function App() {
               }}
               onAmbientChange={setActiveAmbientSound}
             />
-            <button
-              type="button"
-              onClick={() => {
-                setActiveModule('shared');
-                handleNavigate('call');
-              }}
-              aria-label="Canlı toplantı odasını aç"
-              className={`relative inline-flex items-center justify-center gap-1.5 rounded-[10px] border w-8 h-8 sm:w-auto sm:h-9 sm:px-2.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                activeNav === 'call' || isInLiveCall
-                  ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                  : 'border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-emerald-500 hover:text-emerald-600'
-              }`}
-            >
-              <Video className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
-              <span className="hidden md:inline">Toplantı</span>
-              {(isInLiveCall || liveCallParticipantCount > 0) && (
-                <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />
-              )}
-            </button>
+            <div className="inline-flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  void handleStartDirectCall('audio');
+                }}
+                title={`${currentDevSlot === 'dev2' ? workspace.settings.dev1Name : workspace.settings.dev2Name} kişisini sesli ara`}
+                aria-label="Sesli arama başlat"
+                className="inline-flex items-center justify-center rounded-[10px] border border-[var(--line)] bg-[var(--surface)] w-8 h-8 sm:w-9 sm:h-9 text-emerald-600 dark:text-emerald-400 hover:border-emerald-500 hover:bg-emerald-500/10 transition-colors shrink-0"
+              >
+                <Phone className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void handleStartDirectCall('video');
+                }}
+                title={`${currentDevSlot === 'dev2' ? workspace.settings.dev1Name : workspace.settings.dev2Name} kişisini görüntülü ara`}
+                aria-label="Görüntülü arama başlat"
+                className="inline-flex items-center justify-center rounded-[10px] border border-[var(--line)] bg-[var(--surface)] w-8 h-8 sm:w-9 sm:h-9 text-[var(--accent)] hover:border-[var(--accent)] hover:bg-[var(--accent)]/10 transition-colors shrink-0"
+              >
+                <Video className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveModule('shared');
+                  handleNavigate('call');
+                }}
+                aria-label="Canlı toplantı odasını aç"
+                className={`relative inline-flex items-center justify-center gap-1.5 rounded-[10px] border w-8 h-8 sm:w-auto sm:h-9 sm:px-2.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  activeNav === 'call' || isInLiveCall
+                    ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                    : 'border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-emerald-500 hover:text-emerald-600'
+                }`}
+              >
+                <Video className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
+                <span className="hidden md:inline">Toplantı</span>
+                {(isInLiveCall || liveCallParticipantCount > 0) && (
+                  <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />
+                )}
+              </button>
+            </div>
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}
@@ -3646,6 +3877,12 @@ export default function App() {
               assistantEnabled={personalAssistantEnabled}
               onToggleAssistantEnabled={handleTogglePersonalAssistant}
               onChangeVoice={(voice) => handleUpdateSettings({ activeVoice: voice })}
+              onUpdateAssistantProfile={(targetKey, prof) => {
+                void handleUpdateSettings(
+                  targetKey === 'dev2' ? { dev2Assistant: prof } : { dev1Assistant: prof }
+                );
+                showToast(`${prof.name} kimlik ve karakter ayarları kaydedildi.`);
+              }}
               sharedDeskCount={
                 visibleNotes.filter((n) => n.projectId === null && n.scope !== 'personal').length +
                 workspace.diagrams.filter((d) => d.projectId === null).length
@@ -3874,6 +4111,15 @@ export default function App() {
                   settings={workspace.settings}
                   projects={workspace.projects}
                   personalNotes={visibleNotes}
+                  sharedContextSummary={buildSharedMemoryLayerContext(
+                    workspace.projects,
+                    visibleNotes,
+                    workspace.diagrams,
+                    workspace.memories
+                  )
+                    .sharedProjects.slice(0, 6)
+                    .map((p) => `- ${p.title} [${p.status}]${p.goal ? `: ${p.goal}` : ''}`)
+                    .join('\n')}
                   personalAssistantEnabled={personalAssistantEnabled}
                   sidebarCollapsed={sidebarCollapsed}
                   headerCollapsed={headerCollapsed}
@@ -3884,6 +4130,15 @@ export default function App() {
                   onSaveNote={(payload) => handleAddNote(payload)}
                   onAddReminder={(payload) => handleAddReminder(payload)}
                   onOpenMeetingExtraction={(projectId, prefill) => openMeetingMode(projectId, prefill)}
+                  pendingDirectCall={pendingDirectCall}
+                  onPendingDirectCallConsumed={() => setPendingDirectCall(null)}
+                  onStartDirectCall={(mode) => {
+                    void handleStartDirectCall(mode);
+                  }}
+                  partnerOnline={Boolean(studioLive.presence[currentDevSlot === 'dev2' ? 'dev1' : 'dev2']?.online)}
+                  diagrams={workspace.diagrams}
+                  onSaveDiagram={handleSaveDiagram}
+                  onCreateDiagramWithElements={handleCreateDiagramWithElements}
                   onToast={showToast}
                 />
               )}
@@ -3897,6 +4152,15 @@ export default function App() {
                   projects={workspace.projects}
                   models={workspace.models}
                   settings={workspace.settings}
+                  sharedContextSummary={buildSharedMemoryLayerContext(
+                    workspace.projects,
+                    visibleNotes,
+                    workspace.diagrams,
+                    workspace.memories
+                  )
+                    .sharedProjects.slice(0, 6)
+                    .map((p) => `- ${p.title} [${p.status}]${p.goal ? `: ${p.goal}` : ''}`)
+                    .join('\n')}
                   onRequireSignIn={() => { void handleSignOut(); }}
                   onSendMessage={handleSendAssistantMessage}
                   onApplyAction={handleApplyAssistantAction}
@@ -3907,6 +4171,17 @@ export default function App() {
                   onTogglePinMemory={handleTogglePinMemory}
                   onDeleteMemory={handleDeleteMemory}
                   onSelectModel={(modelId) => handleUpdateSettings({ activeModelId: modelId })}
+                />
+              )}
+
+              {activeNav === 'google' && (
+                <GoogleWorkspaceView
+                  currentDevSlot={currentDevSlot}
+                  notes={visibleNotes}
+                  onSaveNote={(payload) => handleAddNote(payload)}
+                  onAddReminder={(payload) => handleAddReminder(payload)}
+                  onOpenCallRoom={() => handleNavigate('call')}
+                  onToast={showToast}
                 />
               )}
 
@@ -3924,8 +4199,6 @@ export default function App() {
                   onSignOut={handleSignOut}
                   onUpdateSettings={handleUpdateSettings}
                   onTogglePersonalAssistant={handleTogglePersonalAssistant}
-                  onJoinWorkspace={handleJoinWorkspace}
-                  onRegenerateInvite={handleRegenerateInvite}
                   onRenameWorkspace={handleRenameWorkspace}
                   onClearDemoData={handleClearDemoData}
                   appVersion={currentVersion}
@@ -4202,6 +4475,21 @@ export default function App() {
 
       {AppUpdatedBanner}
       {updateDialogElement}
+
+      <DirectCallOverlay
+        activeCall={studioLive.activeCall ?? null}
+        currentDevSlot={currentDevSlot}
+        settings={workspace.settings}
+        onAccept={(call) => {
+          void handleRespondDirectCall(call, 'accept');
+        }}
+        onReject={(call) => {
+          void handleRespondDirectCall(call, 'reject');
+        }}
+        onCancel={(call) => {
+          void handleRespondDirectCall(call, 'cancel');
+        }}
+      />
 
       {toastMessage && isOnline && (
         <div role="status" aria-live="polite" className="pro-toast meridyen-pill-enter">

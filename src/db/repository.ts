@@ -626,7 +626,6 @@ export async function getOrCreateUserWorkspace(userId: number): Promise<Workspac
     return {
       id: wsRow.id,
       name: wsRow.name,
-      inviteCode: wsRow.inviteCode,
       myUserId: userId,
       myDevSlot: membership.devSlot === 'dev2' ? 'dev2' : 'dev1',
       myRole: membership.role === 'owner' ? 'owner' : 'member',
